@@ -1,0 +1,38 @@
+CONTENT RATING QUESTIONNAIRE ANSWERS
+======================================
+Google Play will ask these questions in the content rating section.
+
+Category: Finance
+
+Questions & Answers:
+--------------------
+
+Does your app contain violence?
+→ NO
+
+Does your app contain sexual content?
+→ NO
+
+Does your app contain profanity or crude humor?
+→ NO
+
+Does your app contain references to or images of alcohol, tobacco, or drugs?
+→ NO
+
+Does your app simulate gambling (e.g., slot machines, poker, roulette)?
+→ NO
+
+Does your app allow users to interact with each other (chat, forums, etc.)?
+→ NO
+
+Does your app share user location with other users?
+→ NO
+
+Does your app allow users to purchase digital or physical goods?
+→ NO (no in-app purchases)
+
+Does your app collect any personal information?
+→ NO (all data stays local on device)
+
+Expected IARC Rating: Everyone (E) / PEGI 3 / 3+
+No content restrictions apply.

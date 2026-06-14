@@ -1,0 +1,22 @@
+# Google Play does NOT have a keywords field — they are inferred from title + description.
+# The words below are optimized into the description already.
+# Include these naturally in your description (already done):
+
+expense tracker
+budget tracker
+money manager
+AMD Armenian dram
+multi-currency
+personal finance
+spending tracker
+expense log
+monthly budget
+financial tracker
+Armenia expenses
+GEL USD AMD
+offline expense tracker
+receipt tracker
+category budget
+
+# For App Store (Apple) — if you ever publish there, use the keyword field (100 chars):
+# expense,budget,AMD,tracker,finance,dram,Armenia,currency,spending,money

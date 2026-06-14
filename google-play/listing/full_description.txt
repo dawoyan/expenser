@@ -1,0 +1,40 @@
+Expenser is a personal expense tracker built for everyday use in Armenia and the South Caucasus region. Track your spending in Armenian Dram (AMD), US Dollar (USD), Georgian Lari (GEL), and more — all in one place.
+
+━━ KEY FEATURES ━━
+
+💰 MULTI-CURRENCY TRACKING
+Record expenses in AMD, USD, GEL or any custom currency. Live exchange rate support keeps your totals accurate.
+
+📊 SMART REPORTS
+Monthly expense reports with beautiful charts — donut charts by category, bar charts by place and source, and a 30-day trend line chart. Drill into any report row to see the exact expenses behind the number.
+
+🗂️ CATEGORIES & SUBCATEGORIES
+Pre-loaded with Armenian-relevant categories (food, transport, utilities, health, and more). Customize with your own categories and subcategories, each with a unique emoji icon.
+
+📍 LOCATION-BASED PLACES
+Associate expenses with places — restaurants, shops, markets. The app can detect the nearest saved place automatically when adding an expense.
+
+⏰ SCHEDULED PAYMENTS
+Set up recurring auto-payments (rent, subscriptions, utilities) and "To Pay" reminders so you never miss a bill.
+
+📥 CSV IMPORT / EXPORT
+Import existing expense data from a CSV file or export your full history for use in Excel or Google Sheets. Supports auto-export on a schedule.
+
+🔍 EXPENSE SEARCH & FILTER
+Browse your full expense history with filters by category, place, money source, or currency.
+
+💳 MONEY SOURCES
+Track which account, card, or wallet you paid from — cash, bank card, credit card, or custom sources.
+
+🔒 100% OFFLINE & PRIVATE
+All your data stays on your device. No account required, no cloud sync, no ads.
+
+━━ IDEAL FOR ━━
+• People living or working in Armenia
+• Tracking AMD, USD, GEL expenses side by side
+• Anyone who wants a simple, no-fuss expense tracker that works offline
+
+━━ PERMISSIONS ━━
+• Location (optional) — used only for detecting your nearest saved place when adding an expense. Never stored or sent anywhere.
+
+Start tracking your finances today. Your wallet will thank you.
