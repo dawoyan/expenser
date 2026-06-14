@@ -532,6 +532,274 @@ def make_screenshot_drilldown(fonts):
     print("  screenshots/06_drilldown.png")
 
 
+# ─────────────────────────────────────────────
+# TABLET SCREENSHOTS
+# 7-inch landscape:  1920×1200
+# 10-inch landscape: 2560×1600
+# Both show two-column layout typical of tablets
+# ─────────────────────────────────────────────
+
+def tablet_base(W, H):
+    img = Image.new("RGB", (W, H), BG_DARK)
+    draw = ImageDraw.Draw(img)
+    # status bar
+    draw.rectangle([0, 0, W, 56], fill=(10, 10, 20))
+    draw.text((28, 16), "9:41", fill=WHITE, font=ImageFont.load_default())
+    # nav bar (right side, landscape)
+    draw.rectangle([W-80, 0, W, H], fill=(10, 10, 20))
+    return img, draw
+
+
+def tablet_fonts(scale):
+    """Return scaled fonts. scale=1.0 for 7-inch, 1.33 for 10-inch."""
+    try:
+        return {
+            "title": ImageFont.truetype("arialbd.ttf", int(52*scale)),
+            "head":  ImageFont.truetype("arialbd.ttf", int(38*scale)),
+            "body":  ImageFont.truetype("arial.ttf",   int(30*scale)),
+            "small": ImageFont.truetype("arial.ttf",   int(24*scale)),
+            "tiny":  ImageFont.truetype("arial.ttf",   int(20*scale)),
+        }
+    except Exception:
+        d = ImageFont.load_default()
+        return {"title": d, "head": d, "body": d, "small": d, "tiny": d}
+
+
+def tablet_top_bar(draw, fonts, W, title):
+    draw.rectangle([0, 56, W-80, 56+80], fill=BG_MID)
+    draw.text((32, 56+20), title, font=fonts["head"], fill=WHITE)
+
+
+def tablet_bottom_nav(draw, fonts, W, H, active_idx):
+    tabs = ["Expenses", "Add", "To Pay", "Reports", "Settings"]
+    nav_h = 100
+    nav_y = H - nav_h
+    draw.rectangle([0, nav_y, W-80, H], fill=(10, 10, 20))
+    tab_w = (W-80) // len(tabs)
+    for i, tab in enumerate(tabs):
+        cx = i * tab_w + tab_w // 2
+        color = ACCENT if i == active_idx else GREY
+        tw = draw.textlength(tab, font=fonts["small"])
+        draw.text((cx - tw//2, nav_y + 32), tab, font=fonts["small"], fill=color)
+        if i == active_idx:
+            rounded_rect(draw, [cx-40, nav_y+8, cx+40, nav_y+18], 5, ACCENT)
+
+
+# Tablet screenshot 1 — Expenses (left) + Reports donut (right)
+def make_tablet_expenses_reports(W, H, scale, suffix, fonts):
+    img, draw = tablet_base(W, H)
+    tablet_top_bar(draw, fonts, W, "Expenses — June 2026")
+
+    content_y = 56 + 80
+    content_h = H - content_y - 100  # minus nav
+    mid_x = (W - 80) // 2
+    pad = int(20 * scale)
+    gap = int(16 * scale)
+    r = int(14 * scale)
+
+    # ── LEFT PANEL: expense list ──
+    # Month total strip
+    rounded_rect(draw, [pad, content_y+pad, mid_x-gap, content_y+pad+int(80*scale)], r, CARD)
+    draw.text((pad+int(20*scale), content_y+pad+int(12*scale)), "June total:", font=fonts["small"], fill=GREY)
+    draw.text((pad+int(20*scale), content_y+pad+int(40*scale)), "154,200 AMD", font=fonts["head"], fill=WHITE)
+    rtext(draw, "38 exp.", mid_x-gap-int(20*scale), content_y+pad+int(44*scale), fonts["small"], GREY)
+
+    expenses = [
+        ("Supermarket",  "Groceries",    "-18,500 AMD", 0),
+        ("Cafe Central", "Food & Drink", "-3,200 AMD",  1),
+        ("Yerevan Metro","Transport",    "-100 AMD",    2),
+        ("Medicor",      "Health",       "-12,000 AMD", 3),
+        ("Amazon",       "Shopping",     "-45 USD",     4),
+        ("Electricity",  "Utilities",    "-8,900 AMD",  5),
+        ("Gym",          "Sport",        "-15,000 AMD", 6),
+        ("SAS Market",   "Groceries",    "-22,100 AMD", 0),
+    ]
+    row_h = int(88 * scale)
+    ey = content_y + pad + int(96*scale)
+    for place, cat, amt, ci in expenses:
+        if ey + row_h > H - 100 - pad:
+            break
+        rounded_rect(draw, [pad, ey, mid_x-gap, ey+row_h-int(8*scale)], r, CARD)
+        circle(draw, pad+int(38*scale), ey+row_h//2-4, int(22*scale), CAT_COLORS[ci % len(CAT_COLORS)])
+        draw.text((pad+int(74*scale), ey+int(10*scale)), place, font=fonts["body"], fill=WHITE)
+        draw.text((pad+int(74*scale), ey+int(50*scale)), cat,   font=fonts["small"], fill=GREY)
+        rtext(draw, amt, mid_x-gap-int(16*scale), ey+int(18*scale), fonts["head"], (220,100,100))
+        ey += row_h
+
+    # ── RIGHT PANEL: reports donut ──
+    rx = mid_x + gap
+    rw = W - 80 - mid_x - gap - pad
+
+    # Summary card
+    rounded_rect(draw, [rx, content_y+pad, rx+rw, content_y+pad+int(90*scale)], r, CARD)
+    draw.text((rx+int(20*scale), content_y+pad+int(10*scale)), "Total Spent", font=fonts["small"], fill=GREY)
+    draw.text((rx+int(20*scale), content_y+pad+int(44*scale)), "154,200 AMD", font=fonts["head"], fill=WHITE)
+    rtext(draw, "38 expenses", rx+rw-int(16*scale), content_y+pad+int(50*scale), fonts["small"], GREY)
+
+    # Donut card
+    donut_card_y = content_y + pad + int(106*scale)
+    donut_card_h = int(420*scale)
+    rounded_rect(draw, [rx, donut_card_y, rx+rw, donut_card_y+donut_card_h], r, CARD)
+    draw.text((rx+int(20*scale), donut_card_y+int(16*scale)), "By Category", font=fonts["head"], fill=WHITE)
+
+    dcx = rx + rw//2 - int(60*scale)
+    dcy = donut_card_y + int(200*scale)
+    dr  = int(100*scale)
+    arcs = [(0,130,ACCENT),(130,220,(79,155,120)),(220,290,(230,120,60)),(290,360,GOLD)]
+    for s, e, c in arcs:
+        draw.arc([dcx-dr, dcy-dr, dcx+dr, dcy+dr], s, e, fill=c, width=int(38*scale))
+    tw = draw.textlength("38", font=fonts["title"])
+    draw.text((dcx-tw//2, dcy-int(34*scale)), "38", font=fonts["title"], fill=WHITE)
+    sw2 = draw.textlength("expenses", font=fonts["tiny"])
+    draw.text((dcx-sw2//2, dcy+int(14*scale)), "expenses", font=fonts["tiny"], fill=GREY)
+
+    # Legend right of donut
+    lx2 = rx + rw//2 + int(60*scale)
+    ly2 = donut_card_y + int(120*scale)
+    legend = [("Groceries",ACCENT,"48%"),("Home",(79,155,120),"22%"),
+              ("Transport",(230,120,60),"14%"),("Other",GOLD,"16%")]
+    for lbl, col, pct in legend:
+        circle(draw, lx2+int(10*scale), ly2+int(14*scale), int(10*scale), col)
+        draw.text((lx2+int(28*scale), ly2), lbl, font=fonts["body"], fill=LIGHT)
+        rtext(draw, pct, rx+rw-int(20*scale), ly2+int(4*scale), fonts["small"], GREY)
+        ly2 += int(72*scale)
+
+    # By Place bars below donut card
+    place_y = donut_card_y + donut_card_h + gap
+    place_h = int(220*scale)
+    if place_y + place_h < H - 100 - pad:
+        rounded_rect(draw, [rx, place_y, rx+rw, place_y+place_h], r, CARD)
+        draw.text((rx+int(20*scale), place_y+int(14*scale)), "By Place", font=fonts["head"], fill=WHITE)
+        places_data = [("Supermarket",65),("Green Market",22),("SAS",13)]
+        by = place_y + int(64*scale)
+        for pn, pp in places_data:
+            draw.text((rx+int(20*scale), by), pn, font=fonts["small"], fill=LIGHT)
+            bw4 = int((rw-int(40*scale)) * pp / 100)
+            rounded_rect(draw, [rx+int(20*scale), by+int(28*scale), rx+int(20*scale)+bw4, by+int(54*scale)], int(6*scale), ACCENT)
+            rtext(draw, f"{pp}%", rx+rw-int(16*scale), by+int(30*scale), fonts["small"], GREY)
+            by += int(64*scale)
+
+    tablet_bottom_nav(draw, fonts, W, H, active_idx=0)
+    path = os.path.join(OUT, "screenshots", f"tablet_{suffix}_01_expenses_reports.png")
+    img.save(path)
+    print(f"  screenshots/tablet_{suffix}_01_expenses_reports.png")
+
+
+# Tablet screenshot 2 — Add expense (left) + Line chart (right)
+def make_tablet_add_chart(W, H, scale, suffix, fonts):
+    import math, random
+    img, draw = tablet_base(W, H)
+    tablet_top_bar(draw, fonts, W, "Add Expense")
+
+    content_y = 56 + 80
+    mid_x = (W - 80) // 2
+    pad = int(20 * scale)
+    gap = int(16 * scale)
+    r = int(14 * scale)
+
+    # ── LEFT: Add expense form ──
+    fy = content_y + pad
+
+    def tfield(label, value, yy, hint=False):
+        draw.text((pad+int(8*scale), yy), label, font=fonts["tiny"], fill=GREY)
+        rounded_rect(draw, [pad, yy+int(26*scale), mid_x-gap, yy+int(100*scale)], int(10*scale), CARD)
+        draw.text((pad+int(20*scale), yy+int(40*scale)), value,
+                  font=fonts["body"], fill=GREY if hint else WHITE)
+
+    fstep = int(118*scale)
+    tfield("Amount *",      "18,500 AMD",              fy);           fy += fstep
+    tfield("Category *",    "Groceries",               fy);           fy += fstep
+    tfield("Subcategory",   "Vegetables & Fruits",     fy);           fy += fstep
+    tfield("Place",         "Green Market",            fy);           fy += fstep
+    tfield("Money Source",  "Bank Card (Ameriabank)",  fy);           fy += fstep
+    tfield("Note",          "tap to add a note", fy, hint=True);      fy += int(108*scale)
+
+    # Date row
+    rounded_rect(draw, [pad, fy, mid_x-gap, fy+int(64*scale)], int(10*scale), CARD)
+    draw.text((pad+int(20*scale), fy+int(16*scale)), "Jun 12, 2026  9:41", font=fonts["body"], fill=WHITE)
+    rtext(draw, "Change", mid_x-gap-int(16*scale), fy+int(20*scale), fonts["small"], ACCENT)
+    fy += int(80*scale)
+
+    # Save button
+    rounded_rect(draw, [pad, fy, mid_x-gap, fy+int(80*scale)], int(22*scale), ACCENT)
+    sw3 = draw.textlength("Save Expense", font=fonts["head"])
+    draw.text(((mid_x - sw3) // 2, fy+int(22*scale)), "Save Expense", font=fonts["head"], fill=WHITE)
+
+    # ── RIGHT: 30-day line chart ──
+    rx = mid_x + gap
+    rw = W - 80 - mid_x - gap - pad
+
+    # Summary strip
+    rounded_rect(draw, [rx, content_y+pad, rx+rw, content_y+pad+int(80*scale)], r, CARD)
+    draw.text((rx+int(20*scale), content_y+pad+int(10*scale)), "May 14 — Jun 12", font=fonts["small"], fill=GREY)
+    draw.text((rx+int(20*scale), content_y+pad+int(42*scale)), "154,200 AMD", font=fonts["head"], fill=WHITE)
+    rtext(draw, "avg 5,140/day", rx+rw-int(16*scale), content_y+pad+int(46*scale), fonts["small"], GREY)
+
+    # Chart card
+    cc_y = content_y + pad + int(96*scale)
+    cc_h = int(380*scale)
+    rounded_rect(draw, [rx, cc_y, rx+rw, cc_y+cc_h], r, CARD)
+    draw.text((rx+int(20*scale), cc_y+int(14*scale)), "Daily Spending", font=fonts["head"], fill=WHITE)
+
+    cl2 = rx+int(40*scale); ct2 = cc_y+int(70*scale)
+    cw3 = rw-int(60*scale);  ch3 = int(260*scale)
+    random.seed(42)
+    vals2 = [max(500, 8000+int(math.sin(i*0.45)*4500)+random.randint(-2000,2500)) for i in range(30)]
+    mv2 = max(vals2)
+    pts2 = [(cl2+int(i*(cw3/29)), ct2+ch3-int(v/mv2*ch3)) for i,v in enumerate(vals2)]
+    fp2 = [(cl2, ct2+ch3)] + pts2 + [(cl2+cw3, ct2+ch3)]
+    draw.polygon(fp2, fill=(21,101,192,80))
+    for i in range(len(pts2)-1):
+        draw.line([pts2[i], pts2[i+1]], fill=ACCENT, width=int(4*scale))
+    pi2 = vals2.index(mv2)
+    circle(draw, pts2[pi2][0], pts2[pi2][1], int(10*scale), WHITE)
+    circle(draw, pts2[pi2][0], pts2[pi2][1], int(5*scale), ACCENT)
+    lbl2 = f"{mv2//1000}K AMD"
+    lw3 = draw.textlength(lbl2, font=fonts["tiny"])
+    lbx2 = min(pts2[pi2][0]-lw3//2, cl2+cw3-lw3-10)
+    rounded_rect(draw, [lbx2-6, pts2[pi2][1]-int(44*scale), lbx2+lw3+6, pts2[pi2][1]-int(12*scale)], int(6*scale), ACCENT)
+    draw.text((lbx2, pts2[pi2][1]-int(42*scale)), lbl2, font=fonts["tiny"], fill=WHITE)
+    for i in [0, 14, 29]:
+        lbl3 = "May 14" if i == 0 else f"Jun {i+1}"
+        lw4 = draw.textlength(lbl3, font=fonts["tiny"])
+        draw.text((pts2[i][0]-lw4//2, ct2+ch3+int(8*scale)), lbl3, font=fonts["tiny"], fill=GREY)
+
+    # Stats chips
+    chip_y = cc_y + cc_h + gap
+    if chip_y + int(90*scale) < H - 100 - pad:
+        chip_data2 = [("Highest", f"{mv2//1000}K AMD", ACCENT),
+                      ("Lowest",  f"{min(vals2)//1000}K AMD", (79,155,120)),
+                      ("Average", "5.1K AMD", GREY)]
+        cxp = rx
+        cw4 = (rw - gap*2) // 3
+        for clbl, cval2, ccol2 in chip_data2:
+            rounded_rect(draw, [cxp, chip_y, cxp+cw4, chip_y+int(90*scale)], int(10*scale), CARD)
+            draw.text((cxp+int(14*scale), chip_y+int(10*scale)), clbl, font=fonts["tiny"], fill=GREY)
+            draw.text((cxp+int(14*scale), chip_y+int(44*scale)), cval2, font=fonts["small"], fill=ccol2)
+            cxp += cw4 + gap
+
+    tablet_bottom_nav(draw, fonts, W, H, active_idx=1)
+    path = os.path.join(OUT, "screenshots", f"tablet_{suffix}_02_add_chart.png")
+    img.save(path)
+    print(f"  screenshots/tablet_{suffix}_02_add_chart.png")
+
+
+def make_tablet_screenshots():
+    os.makedirs(os.path.join(OUT, "screenshots"), exist_ok=True)
+
+    # 7-inch landscape: 1920×1200
+    print("  Generating 7-inch tablet screenshots (1920×1200)...")
+    f7 = tablet_fonts(1.0)
+    make_tablet_expenses_reports(1920, 1200, 1.0, "7inch", f7)
+    make_tablet_add_chart(1920, 1200, 1.0, "7inch", f7)
+
+    # 10-inch landscape: 2560×1600
+    print("  Generating 10-inch tablet screenshots (2560×1600)...")
+    f10 = tablet_fonts(1.33)
+    make_tablet_expenses_reports(2560, 1600, 1.33, "10inch", f10)
+    make_tablet_add_chart(2560, 1600, 1.33, "10inch", f10)
+
+
 if __name__ == "__main__":
     print("Generating Expenser Google Play graphics...")
     fonts = load_fonts()
@@ -543,4 +811,5 @@ if __name__ == "__main__":
     make_screenshot_linechart(fonts)
     make_screenshot_settings(fonts)
     make_screenshot_drilldown(fonts)
+    make_tablet_screenshots()
     print("Done! Files in:", OUT)
