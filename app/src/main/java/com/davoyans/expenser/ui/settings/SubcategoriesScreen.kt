@@ -47,6 +47,13 @@ data class PendingMerge(
     val newIcon: String?
 )
 
+data class SubcatDeleteState(
+    val sub: Subcategory,
+    val count: Int,
+    val sameCatAlternatives: List<Subcategory>,
+    val otherCatGroups: List<Pair<Category, List<Subcategory>>>
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubcategoriesViewModel(
     private val repo: SubcategoryRepository,
@@ -68,6 +75,9 @@ class SubcategoriesViewModel(
 
     private val _pendingMerge = MutableStateFlow<PendingMerge?>(null)
     val pendingMerge: StateFlow<PendingMerge?> = _pendingMerge.asStateFlow()
+
+    private val _subcatDeleteState = MutableStateFlow<SubcatDeleteState?>(null)
+    val subcatDeleteState: StateFlow<SubcatDeleteState?> = _subcatDeleteState.asStateFlow()
 
     fun selectCategory(id: String) { _selectedCategoryId.value = id }
 
@@ -102,10 +112,31 @@ class SubcategoriesViewModel(
         if (s.isActive) repo.deactivate(s.id) else repo.activate(s.id)
     }
 
-    fun delete(id: String) = viewModelScope.launch {
-        val ok = repo.delete(id)
-        if (!ok) _deleteResult.value = "Cannot delete: subcategory is used by expenses."
+    fun requestDelete(sub: Subcategory) = viewModelScope.launch {
+        val count = expenseRepo.countBySubcat(sub.id)
+        if (count == 0) {
+            repo.deleteForce(sub.id)
+            return@launch
+        }
+        val allSubcats = repo.getAllOnce()
+        val sameCatAlts = allSubcats.filter { it.categoryId == sub.categoryId && it.id != sub.id && it.isActive }
+        val otherActiveCats = catRepo.getAllOnce().filter { it.id != sub.categoryId && it.isActive }
+        val otherCatGroups = otherActiveCats.mapNotNull { cat ->
+            val subs = allSubcats.filter { it.categoryId == cat.id && it.isActive }
+            if (subs.isNotEmpty()) cat to subs else null
+        }
+        _subcatDeleteState.value = SubcatDeleteState(sub, count, sameCatAlts, otherCatGroups)
     }
+
+    fun confirmSubcatDelete(toSubcatId: String?) = viewModelScope.launch {
+        val s = _subcatDeleteState.value ?: return@launch
+        expenseRepo.reassignSubcategoryWithReview(s.sub.id, toSubcatId)
+        repo.deleteForce(s.sub.id)
+        _subcatDeleteState.value = null
+        _deleteResult.value = "${s.count} expense(s) moved and marked for review."
+    }
+
+    fun cancelSubcatDelete() { _subcatDeleteState.value = null }
 
     fun clearDeleteResult() { _deleteResult.value = null }
 }
@@ -118,9 +149,10 @@ fun SubcategoriesScreen(vm: SubcategoriesViewModel, onBack: () -> Unit) {
     val selectedCatId by vm.selectedCategoryId.collectAsState()
     val deleteResult by vm.deleteResult.collectAsState()
     val pendingMerge by vm.pendingMerge.collectAsState()
+    val subcatDeleteState by vm.subcatDeleteState.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var editItem by remember { mutableStateOf<Subcategory?>(null) }
-    var deleteTarget by remember { mutableStateOf<Subcategory?>(null) }
+    var selectedMigrateTargetId by remember { mutableStateOf<String?>(null) }
 
     if (deleteResult != null) {
         LaunchedEffect(deleteResult) {
@@ -169,7 +201,7 @@ fun SubcategoriesScreen(vm: SubcategoriesViewModel, onBack: () -> Unit) {
                             Row {
                                 IconButton(onClick = { editItem = sub }) { Icon(Icons.Default.Edit, null) }
                                 IconButton(onClick = { vm.toggleActive(sub) }) { Icon(if (sub.isActive) Icons.Default.Visibility else Icons.Default.VisibilityOff, null) }
-                                IconButton(onClick = { deleteTarget = sub }) { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }
+                                IconButton(onClick = { selectedMigrateTargetId = null; vm.requestDelete(sub) }) { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }
                             }
                         }
                     )
@@ -198,13 +230,86 @@ fun SubcategoriesScreen(vm: SubcategoriesViewModel, onBack: () -> Unit) {
             onDismiss = { editItem = null }
         )
     }
-    deleteTarget?.let { sub ->
+    subcatDeleteState?.let { s ->
+        LaunchedEffect(s.sub.id) { selectedMigrateTargetId = s.sameCatAlternatives.firstOrNull()?.id }
+
+        // Build flat label for selected item
+        fun selectedLabel(): String {
+            if (selectedMigrateTargetId == null) return "None (clear subcategory)"
+            s.sameCatAlternatives.find { it.id == selectedMigrateTargetId }?.let { sub ->
+                return "${sub.icon?.let { "$it " } ?: ""}${sub.name}"
+            }
+            for ((cat, subs) in s.otherCatGroups) {
+                subs.find { it.id == selectedMigrateTargetId }?.let { sub ->
+                    return "${cat.icon?.let { "$it " } ?: ""}${cat.name} — ${sub.icon?.let { "$it " } ?: ""}${sub.name}"
+                }
+            }
+            return "None (clear subcategory)"
+        }
+
         AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete \"${sub.name}\"?") },
-            text = { Text("If used by expenses, deletion will be blocked. You can disable it instead.") },
-            confirmButton = { TextButton(onClick = { vm.delete(sub.id); deleteTarget = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+            onDismissRequest = { vm.cancelSubcatDelete() },
+            title = { Text("Delete \"${s.sub.name}\"?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("${s.count} expense(s) use this subcategory. Move them before deleting — they'll be marked with ! for review.")
+                    val hasAny = s.sameCatAlternatives.isNotEmpty() || s.otherCatGroups.isNotEmpty()
+                    if (hasAny) {
+                        var expanded by remember { mutableStateOf(false) }
+                        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+                            OutlinedTextField(
+                                value = selectedLabel(),
+                                onValueChange = {}, readOnly = true,
+                                label = { Text("Move to") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                                modifier = Modifier.fillMaxWidth().menuAnchor()
+                            )
+                            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                DropdownMenuItem(text = { Text("None (clear subcategory)") }, onClick = { selectedMigrateTargetId = null; expanded = false })
+                                // Same-category alternatives
+                                if (s.sameCatAlternatives.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    s.sameCatAlternatives.forEach { alt ->
+                                        DropdownMenuItem(
+                                            text = { Text("${alt.icon?.let { "$it " } ?: ""}${alt.name}") },
+                                            onClick = { selectedMigrateTargetId = alt.id; expanded = false }
+                                        )
+                                    }
+                                }
+                                // Other categories grouped
+                                s.otherCatGroups.forEach { (cat, subs) ->
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${cat.icon?.let { "$it " } ?: ""}${cat.name}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {},
+                                        enabled = false
+                                    )
+                                    subs.forEach { sub ->
+                                        DropdownMenuItem(
+                                            text = { Text("   ${sub.icon?.let { "$it " } ?: ""}${sub.name}") },
+                                            onClick = { selectedMigrateTargetId = sub.id; expanded = false }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("No other subcategories — expenses will have their subcategory cleared.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmSubcatDelete(selectedMigrateTargetId) }) {
+                    Text("Move & Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { vm.cancelSubcatDelete() }) { Text("Cancel") } }
         )
     }
     pendingMerge?.let { m ->

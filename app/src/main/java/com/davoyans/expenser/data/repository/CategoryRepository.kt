@@ -3,6 +3,7 @@ package com.davoyans.expenser.data.repository
 import com.davoyans.expenser.data.dao.CategoryDao
 import com.davoyans.expenser.data.entity.CategoryEntity
 import com.davoyans.expenser.domain.model.Category
+import com.davoyans.expenser.util.AppConstants
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.Instant
@@ -38,7 +39,17 @@ class CategoryRepository(private val dao: CategoryDao) {
         return true
     }
 
+    suspend fun deleteForce(id: String) = dao.delete(id)
+
     suspend fun countUsages(id: String) = dao.countUsages(id)
+
+    suspend fun ensureUnknownCategory(): String {
+        if (dao.getById(AppConstants.UNKNOWN_CATEGORY_ID) == null) {
+            val now = Instant.now()
+            dao.insert(CategoryEntity(AppConstants.UNKNOWN_CATEGORY_ID, "UNKNOWN", 999, true, now, now, null, "❓"))
+        }
+        return AppConstants.UNKNOWN_CATEGORY_ID
+    }
 
     private fun toDomain(e: CategoryEntity) = Category(e.id, e.name, e.sortOrder, e.isActive, e.color, e.icon)
 }

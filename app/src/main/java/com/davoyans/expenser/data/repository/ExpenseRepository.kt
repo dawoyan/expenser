@@ -23,10 +23,24 @@ class ExpenseRepository(
 
     suspend fun getAllOnce(): List<ExpenseEntity> = dao.getAllOnce()
     suspend fun getById(id: String): ExpenseEntity? = dao.getById(id)
+    suspend fun getByClientSaveId(clientSaveId: String): ExpenseEntity? = dao.getByClientSaveId(clientSaveId)
 
     suspend fun insert(entity: ExpenseEntity) = dao.insert(entity)
     suspend fun update(entity: ExpenseEntity) = dao.update(entity)
     suspend fun softDelete(id: String) = dao.softDelete(id, Instant.now().toEpochMilli())
+
+    suspend fun saveExpenseOnce(entity: ExpenseEntity): String {
+        val clientSaveId = entity.clientSaveId
+        if (!clientSaveId.isNullOrBlank()) {
+            dao.getByClientSaveId(clientSaveId)?.let { return it.id }
+        }
+        dao.insert(entity)
+        return if (!clientSaveId.isNullOrBlank()) {
+            dao.getByClientSaveId(clientSaveId)?.id ?: entity.id
+        } else {
+            entity.id
+        }
+    }
 
     suspend fun getByPeriodAndCategoryOnce(from: Long, to: Long, categoryId: String, currency: String? = null): List<Expense> =
         resolve(if (currency != null) dao.getByPeriodAndCategoryAndCurrency(from, to, categoryId, currency) else dao.getByPeriodAndCategory(from, to, categoryId))
@@ -38,8 +52,18 @@ class ExpenseRepository(
         resolve(if (currency != null) dao.getByPeriodAndSourceAndCurrency(from, to, sourceId, currency) else dao.getByPeriodAndSource(from, to, sourceId))
 
     suspend fun countByPlace(placeId: String): Int = dao.countByPlace(placeId)
+    suspend fun countByCategory(categoryId: String): Int = dao.countByCategory(categoryId)
+    suspend fun countBySubcat(subcatId: String): Int = dao.countBySubcat(subcatId)
     suspend fun reassignPlace(oldPlaceId: String, newPlaceId: String?) = dao.reassignPlace(oldPlaceId, newPlaceId)
     suspend fun reassignSubcategory(oldSubcatId: String, newSubcatId: String?) = dao.reassignSubcategory(oldSubcatId, newSubcatId)
+    suspend fun reassignSubcategoryWithReview(oldSubcatId: String, newSubcatId: String?) =
+        dao.reassignSubcategoryWithReview(oldSubcatId, newSubcatId, Instant.now().toEpochMilli())
+    suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String, newSubcatId: String?) = dao.reassignCategory(oldCategoryId, newCategoryId, newSubcatId)
+    suspend fun clearSubcatReview(id: String) = dao.clearSubcatReview(id, Instant.now().toEpochMilli())
+    suspend fun usageCountsBySubcat(): Map<String, Int> = dao.usageBySubcat().associate { it.subcategoryId to it.count }
+    suspend fun usageCountsBySource(): Map<String, Int> = dao.usageBySource().associate { it.moneySourceId to it.count }
+    suspend fun usageCountsByPlace(): Map<String, Int> = dao.usageByPlace().associate { it.placeId to it.count }
+    suspend fun usageCountsByCategory(): Map<String, Int> = dao.expenseByCategoryAllTime().associate { it.categoryId to it.count }
 
     private suspend fun resolve(entities: List<ExpenseEntity>): List<Expense> {
         val cats = catRepo.getAllOnce().associateBy { it.id }
@@ -58,7 +82,8 @@ class ExpenseRepository(
                 note = e.note,
                 expenseDateTime = e.expenseDateTime,
                 sourceType = e.sourceType,
-                linkedToPayId = e.linkedToPayId
+                linkedToPayId = e.linkedToPayId,
+                needsSubcatReview = e.needsSubcatReview
             )
         }
     }

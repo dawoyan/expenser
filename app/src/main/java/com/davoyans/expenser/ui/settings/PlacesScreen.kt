@@ -120,7 +120,7 @@ class PlacesViewModel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlacesScreen(vm: PlacesViewModel, onBack: () -> Unit) {
+fun PlacesScreen(vm: PlacesViewModel, onBack: () -> Unit, onCleanup: (() -> Unit)? = null) {
     val categories by vm.categories.collectAsState()
     val places by vm.places.collectAsState()
     val selectedCatId by vm.selectedCategoryId.collectAsState()
@@ -144,7 +144,12 @@ fun PlacesScreen(vm: PlacesViewModel, onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Places") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
-                actions = { IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null) } }
+                actions = {
+                    if (onCleanup != null) {
+                        IconButton(onClick = onCleanup) { Icon(Icons.Default.MergeType, "Clean up duplicates") }
+                    }
+                    IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null) }
+                }
             )
         },
         floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null) } }

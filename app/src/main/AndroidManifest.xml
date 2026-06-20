@@ -2,10 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".ExpenserApplication"
@@ -29,27 +29,20 @@
             </intent-filter>
         </activity>
 
-        <!--
-        NotificationListenerService is intentionally NOT registered here during development.
-        Play Protect blocks sideloaded APKs that declare this service.
-        To enable notification import, uncomment this block after distributing via a proper channel:
-
-        <service
-            android:name=".service.PaymentNotificationListenerService"
-            android:label="Payment Notification Import"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-        -->
-
         <receiver
             android:name=".receivers.ToPayActionReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.davoyans.expenser.ACTION_TOPAY_SNOOZE"/>
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".receivers.BankImportActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.davoyans.expenser.ACTION_BANK_IMPORT_DONE"/>
+                <action android:name="com.davoyans.expenser.ACTION_BANK_IMPORT_SKIP"/>
             </intent-filter>
         </receiver>
 

@@ -42,6 +42,9 @@ interface SubcategoryDao {
     @Query("DELETE FROM subcategories WHERE id = :id")
     suspend fun delete(id: String)
 
+    @Query("DELETE FROM subcategories WHERE categoryId = :categoryId")
+    suspend fun deleteByCategory(categoryId: String)
+
     @Query("SELECT * FROM subcategories WHERE categoryId = :categoryId AND lower(name) = lower(:name) LIMIT 1")
     suspend fun getByNameAndCategory(name: String, categoryId: String): SubcategoryEntity?
 }

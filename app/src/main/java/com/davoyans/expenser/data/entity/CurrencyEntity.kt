@@ -12,6 +12,8 @@ data class CurrencyEntity(
     val isDefault: Boolean = false,
     val isTemporary: Boolean = false,
     val sortOrder: Int = 99,
+    val minorFactor: Int = 100,
+    val decimalDigits: Int = 2,
     val createdAt: Long,
     val updatedAt: Long
 )

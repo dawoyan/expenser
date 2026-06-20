@@ -25,8 +25,12 @@ class MoneySourcesViewModel(private val repo: MoneySourceRepository) : ViewModel
     private val _deleteResult = MutableStateFlow<String?>(null)
     val deleteResult: StateFlow<String?> = _deleteResult.asStateFlow()
 
-    fun add(name: String, type: String, last4: String?) = viewModelScope.launch { repo.add(name, type, last4?.takeIf { it.isNotBlank() }) }
-    fun update(id: String, name: String, type: String, last4: String?) = viewModelScope.launch { repo.update(id, name, type, last4?.takeIf { it.isNotBlank() }) }
+    fun add(name: String, type: String, last4: String?, linkedId: String?, requiresImport: Boolean) = viewModelScope.launch {
+        repo.add(name, type, last4?.takeIf { it.isNotBlank() }, linkedMoneySourceId = linkedId, requiresMonthlyBankImport = requiresImport)
+    }
+    fun update(id: String, name: String, type: String, last4: String?, linkedId: String?, requiresImport: Boolean) = viewModelScope.launch {
+        repo.update(id, name, type, last4?.takeIf { it.isNotBlank() }, linkedMoneySourceId = linkedId, requiresMonthlyBankImport = requiresImport)
+    }
     fun toggleActive(s: MoneySource) = viewModelScope.launch {
         if (s.isActive) repo.deactivate(s.id) else repo.activate(s.id)
     }
@@ -95,10 +99,14 @@ fun MoneySourcesScreen(vm: MoneySourcesViewModel, onBack: () -> Unit) {
     }
 
     if (showAdd) {
-        MoneySourceDialog(null, onConfirm = { name, type, last4 -> vm.add(name, type, last4); showAdd = false }, onDismiss = { showAdd = false })
+        MoneySourceDialog(null, allSources = sources, onConfirm = { name, type, last4, linkedId, reqImport ->
+            vm.add(name, type, last4, linkedId, reqImport); showAdd = false
+        }, onDismiss = { showAdd = false })
     }
     editItem?.let { src ->
-        MoneySourceDialog(src, onConfirm = { name, type, last4 -> vm.update(src.id, name, type, last4); editItem = null }, onDismiss = { editItem = null })
+        MoneySourceDialog(src, allSources = sources, onConfirm = { name, type, last4, linkedId, reqImport ->
+            vm.update(src.id, name, type, last4, linkedId, reqImport); editItem = null
+        }, onDismiss = { editItem = null })
     }
     deleteTarget?.let { src ->
         AlertDialog(
@@ -113,31 +121,86 @@ fun MoneySourcesScreen(vm: MoneySourcesViewModel, onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MoneySourceDialog(initial: MoneySource?, onConfirm: (String, String, String?) -> Unit, onDismiss: () -> Unit) {
-    val types = listOf("CASH", "CARD", "OTHER")
+private fun MoneySourceDialog(
+    initial: MoneySource?,
+    allSources: List<MoneySource>,
+    onConfirm: (String, String, String?, String?, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val types = listOf("CASH", "CARD", "BANK_ACCOUNT", "E_PAY", "OTHER")
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var type by remember { mutableStateOf(initial?.type ?: "CASH") }
     var last4 by remember { mutableStateOf(initial?.last4 ?: "") }
-    var expanded by remember { mutableStateOf(false) }
+    var linkedId by remember { mutableStateOf(initial?.linkedMoneySourceId) }
+    var requiresImport by remember { mutableStateOf(initial?.requiresMonthlyBankImport ?: false) }
+    var typeExpanded by remember { mutableStateOf(false) }
+    var linkedExpanded by remember { mutableStateOf(false) }
+
+    val linkableTypes = listOf("CARD", "BANK_ACCOUNT")
+    val ePayTypes = listOf("E_PAY")
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Money Source" else "Edit Money Source") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-                    OutlinedTextField(value = type, onValueChange = {}, readOnly = true, label = { Text("Type") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.fillMaxWidth().menuAnchor())
-                    ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        types.forEach { t -> DropdownMenuItem(text = { Text(t) }, onClick = { type = t; expanded = false }) }
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                ExposedDropdownMenuBox(expanded = typeExpanded, onExpandedChange = { typeExpanded = it }) {
+                    OutlinedTextField(
+                        value = type, onValueChange = {}, readOnly = true,
+                        label = { Text("Type") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(typeExpanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor()
+                    )
+                    ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
+                        types.forEach { t ->
+                            DropdownMenuItem(text = { Text(t) }, onClick = {
+                                type = t
+                                if (t !in linkableTypes && t !in ePayTypes) { requiresImport = false }
+                                typeExpanded = false
+                            })
+                        }
                     }
                 }
                 if (type == "CARD") {
-                    OutlinedTextField(value = last4, onValueChange = { if (it.length <= 4) last4 = it }, label = { Text("Last 4 digits (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = last4, onValueChange = { if (it.length <= 4) last4 = it },
+                        label = { Text("Last 4 digits (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (type == "E_PAY") {
+                    val linkLabel = allSources.firstOrNull { it.id == linkedId }?.name ?: "— None —"
+                    ExposedDropdownMenuBox(expanded = linkedExpanded, onExpandedChange = { linkedExpanded = it }) {
+                        OutlinedTextField(
+                            value = linkLabel, onValueChange = {}, readOnly = true,
+                            label = { Text("Linked to card/account (optional)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(linkedExpanded) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor()
+                        )
+                        ExposedDropdownMenu(expanded = linkedExpanded, onDismissRequest = { linkedExpanded = false }) {
+                            DropdownMenuItem(text = { Text("— None —") }, onClick = { linkedId = null; linkedExpanded = false })
+                            allSources.filter { it.id != initial?.id && it.type in linkableTypes }.forEach { src ->
+                                DropdownMenuItem(text = { Text("${src.name} (${src.type})") }, onClick = { linkedId = src.id; linkedExpanded = false })
+                            }
+                        }
+                    }
+                }
+                if (type in listOf("CARD", "BANK_ACCOUNT")) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Requires monthly bank CSV import", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = requiresImport, onCheckedChange = { requiresImport = it })
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { if (name.isNotBlank()) onConfirm(name.trim(), type, last4.takeIf { it.isNotBlank() }) }) { Text("Save") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isNotBlank()) onConfirm(name.trim(), type, last4.takeIf { it.isNotBlank() }, linkedId, requiresImport)
+            }) { Text("Save") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

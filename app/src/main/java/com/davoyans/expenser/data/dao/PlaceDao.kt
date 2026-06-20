@@ -36,11 +36,33 @@ interface PlaceDao {
     @Query("SELECT * FROM places WHERE isActive = 1 ORDER BY name ASC")
     suspend fun getAllActiveOnce(): List<PlaceEntity>
 
+    // Active canonical places only (not merged into another place)
+    @Query("SELECT * FROM places WHERE isActive = 1 AND mergedIntoPlaceId IS NULL ORDER BY name ASC")
+    fun getActiveCanonical(): Flow<List<PlaceEntity>>
+
+    @Query("SELECT * FROM places WHERE isActive = 1 AND mergedIntoPlaceId IS NULL ORDER BY name ASC")
+    suspend fun getActiveCanonicalOnce(): List<PlaceEntity>
+
     @Query("SELECT * FROM places ORDER BY name ASC")
     suspend fun getAllOnce(): List<PlaceEntity>
 
     @Query("SELECT * FROM places WHERE id = :id")
     suspend fun getById(id: String): PlaceEntity?
+
+    @Query("SELECT * FROM places WHERE normalizedKey = :key AND isActive = 1 AND mergedIntoPlaceId IS NULL LIMIT 1")
+    suspend fun findByNormalizedKey(key: String): PlaceEntity?
+
+    @Query("SELECT * FROM places WHERE (name LIKE '%' || :query || '%') AND isActive = 1 AND mergedIntoPlaceId IS NULL ORDER BY name ASC LIMIT 50")
+    suspend fun searchByName(query: String): List<PlaceEntity>
+
+    @Query("UPDATE places SET normalizedKey = :key, updatedAt = :now WHERE id = :id")
+    suspend fun updateNormalizedKey(id: String, key: String, now: Long)
+
+    @Query("SELECT COUNT(*) FROM places WHERE normalizedKey IS NULL OR TRIM(normalizedKey) = ''")
+    suspend fun countInvalidNormalizedKeys(): Int
+
+    @Query("SELECT * FROM places WHERE normalizedKey IS NULL OR TRIM(normalizedKey) = '' ORDER BY name ASC")
+    suspend fun getInvalidNormalizedKeyPlaces(): List<PlaceEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: PlaceEntity)

@@ -1,10 +1,18 @@
 package com.davoyans.expenser.ui.expenses
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,11 +22,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.davoyans.expenser.domain.model.Category
 import com.davoyans.expenser.domain.model.Expense
 import com.davoyans.expenser.domain.model.Subcategory
+import com.davoyans.expenser.util.AppConstants
 import com.davoyans.expenser.util.MoneyFormatter
 import java.time.LocalDate
 import java.time.YearMonth
@@ -32,13 +43,17 @@ private val DayOddBg   = Color(0x00000000) // transparent
 @Composable
 fun ExpensesScreen(
     vm: ExpensesViewModel,
-    onEditExpense: (String) -> Unit
+    onEditExpense: (String) -> Unit,
+    onClearSubcatReview: (String) -> Unit = { vm.clearSubcatReview(it) }
 ) {
     val state by vm.state.collectAsState()
     var showDatePicker by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("expenser_settings", android.content.Context.MODE_PRIVATE) }
+    var showDataBanner by remember { mutableStateOf(!prefs.getBoolean("data_stays_banner_dismissed", false)) }
 
-    val hasFilter = state.filter.categoryId != null || state.filter.subcategoryId != null
+    val hasFilter = state.filter.categoryId != null || state.filter.subcategoryId != null || state.filter.sourceType != null
 
     Scaffold(
         topBar = {
@@ -51,10 +66,16 @@ fun ExpensesScreen(
                         IconButton(onClick = { vm.prevMonth() }) {
                             Icon(Icons.Default.ChevronLeft, contentDescription = "Previous month")
                         }
+                        val isCurrentMonth = state.yearMonth == java.time.YearMonth.now()
+                        val headerText = if (isCurrentMonth)
+                            java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH))
+                        else
+                            state.selectedDate.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH))
                         Text(
-                            text = state.selectedDate.format(DateTimeFormatter.ofPattern("MMMM d", Locale.ENGLISH)),
+                            text = headerText,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            color = if (isCurrentMonth) MaterialTheme.colorScheme.onSurface else Color(0xFFE65100),
                             modifier = Modifier.weight(1f).clickable { showDatePicker = true },
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
@@ -76,7 +97,14 @@ fun ExpensesScreen(
         }
     ) { padding ->
         Column(Modifier.padding(padding)) {
+            if (showDataBanner) {
+                DataStaysBanner(onClose = {
+                    showDataBanner = false
+                    prefs.edit().putBoolean("data_stays_banner_dismissed", true).apply()
+                })
+            }
             SummaryHeader(state)
+            SourceFilterRow(state.filter.sourceType, onSelect = { vm.setFilterSourceType(it) })
             if (state.expenses.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -95,7 +123,7 @@ fun ExpensesScreen(
                             DayHeader(date, expenses.sumOf { it.amountMinor }, expenses.firstOrNull()?.currency?.code ?: "AMD", Modifier.background(bg))
                         }
                         items(expenses, key = { it.id }) { expense ->
-                            ExpenseRow(expense, bg = bg, onEdit = { onEditExpense(expense.id) })
+                            ExpenseRow(expense, bg = bg, onEdit = { onEditExpense(expense.id) }, onClearSubcatReview = { onClearSubcatReview(expense.id) })
                         }
                     }
                     item { Spacer(Modifier.height(80.dp)) }
@@ -229,6 +257,58 @@ private fun FilterDropdown(
 }
 
 @Composable
+private fun SourceFilterRow(selected: String?, onSelect: (String?) -> Unit) {
+    val options = listOf(null to "All", "MANUAL" to "Manual", "IMPORT" to "Imported", "TO_PAY" to "To Pay", "AUTO_PAY" to "Auto Pay")
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (src, label) ->
+            FilterChip(
+                selected = selected == src,
+                onClick = { onSelect(if (selected == src) null else src) },
+                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DataStaysBanner(onClose: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.secondary
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Your data stays on this device — back it up regularly so you don't lose your expenses.",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Dismiss",
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SummaryHeader(state: ExpensesState) {
     val hasFilter = state.filter.categoryId != null
     Surface(color = MaterialTheme.colorScheme.primaryContainer) {
@@ -280,30 +360,50 @@ private fun DayHeader(date: LocalDate, total: Long, currency: String, modifier: 
 }
 
 @Composable
-private fun ExpenseRow(expense: Expense, bg: Color, onEdit: () -> Unit) {
+private fun ExpenseRow(expense: Expense, bg: Color, onEdit: () -> Unit, onClearSubcatReview: () -> Unit = {}) {
+    val isUnknown = expense.category?.id == AppConstants.UNKNOWN_CATEGORY_ID
     val catColor = expense.category?.color?.let {
         try { Color(android.graphics.Color.parseColor(it)) } catch (_: Exception) { null }
     }
+    val infiniteTransition = rememberInfiniteTransition(label = "unknown_blink")
+    val blinkAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f, targetValue = 0.15f,
+        animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "blink"
+    )
     ListItem(
         modifier = Modifier.background(bg).clickable { onEdit() },
         leadingContent = {
             Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                val icon = expense.subcategory?.icon ?: expense.category?.icon
-                if (icon != null) {
-                    Text(icon, style = MaterialTheme.typography.bodyLarge)
+                if (isUnknown) {
+                    Text("❓", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.graphicsLayer(alpha = blinkAlpha))
                 } else {
-                    Box(
-                        Modifier.size(14.dp).background(
-                            catColor ?: MaterialTheme.colorScheme.outlineVariant,
-                            CircleShape
-                        )
-                    )
+                    val icon = expense.subcategory?.icon ?: expense.category?.icon
+                    if (icon != null) {
+                        Text(icon, style = MaterialTheme.typography.bodyLarge)
+                    } else {
+                        Box(Modifier.size(14.dp).background(catColor ?: MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                    }
                 }
             }
         },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(expense.category?.name ?: "—", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                if (expense.needsSubcatReview) {
+                    Text(
+                        "!",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.clickable { onClearSubcatReview() }
+                    )
+                }
+                Text(
+                    if (isUnknown) "Review needed" else (expense.category?.name ?: "—"),
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isUnknown) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                )
                 expense.place?.let {
                     Text("· ${it.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -328,11 +428,20 @@ private fun ExpenseRow(expense: Expense, bg: Color, onEdit: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    expense.currency.code,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        expense.currency.code,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (expense.sourceType == "IMPORT") {
+                        Icon(
+                            Icons.Default.CloudDownload, contentDescription = "Imported",
+                            Modifier.size(12.dp),
+                            tint = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.8f)
+                        )
+                    }
+                }
             }
         }
     )

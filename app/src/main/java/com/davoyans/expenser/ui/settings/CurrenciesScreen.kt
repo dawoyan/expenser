@@ -149,7 +149,7 @@ fun CurrenciesScreen(vm: CurrenciesViewModel, onBack: () -> Unit) {
     if (showAdd) {
         CurrencyDialog(
             title = "Add Currency",
-            initial = CurrencyEntity("", null, null, true, false, false, 99, 0, 0),
+            initial = CurrencyEntity(code = "", displayName = null, symbol = null, isActive = true, isDefault = false, isTemporary = false, sortOrder = 99, createdAt = 0, updatedAt = 0),
             onConfirm = { code, dn, sym -> vm.add(code, dn, sym); showAdd = false },
             onDismiss = { showAdd = false }
         )

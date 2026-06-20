@@ -90,12 +90,22 @@ fun ReportsScreen(vm: ReportsViewModel) {
                             SingleCurrencySummaryCard(state.summary, state.selectedCurrencyCode!!)
                         }
                     }
+                    // Safe-to-spend card
+                    state.safeToSpend?.let { sts ->
+                        item { SafeToSpendCard(sts) }
+                    }
+                    // Unusual spending warnings
+                    if (state.unusualWarnings.isNotEmpty()) {
+                        item { SectionTitle("Unusual Spending") }
+                        items(state.unusualWarnings) { w -> UnusualWarningRow(w) }
+                    }
                     if (state.categoryStats.isNotEmpty()) {
                         item { SectionTitle("By Category") }
                         if (state.selectedCurrencyCode != null) {
                             item { DonutChartCard(state.categoryStats.map { it.category.name to it.totalMinor }) }
                             items(state.categoryStats) { stat ->
-                                StatRow(stat.category.name, stat.totalMinor, state.summary.totalMinor, state.selectedCurrencyCode!!, onClick = { vm.drillDownCategory(stat.category.id, stat.category.name) })
+                                val budget = state.budgetProgress.firstOrNull { it.categoryId == stat.category.id && it.currencyCode == state.selectedCurrencyCode }
+                                StatRow(stat.category.name, stat.totalMinor, state.summary.totalMinor, state.selectedCurrencyCode!!, budget = budget, onClick = { vm.drillDownCategory(stat.category.id, stat.category.name) })
                             }
                         } else {
                             item { DonutChartCard(state.categoryStats.map { it.category.name to it.count.toLong() }) }
@@ -109,6 +119,14 @@ fun ReportsScreen(vm: ReportsViewModel) {
                                 }
                             }
                         }
+                    }
+                    // Budget progress bars (if there are budgets not already shown inline)
+                    val standalonebudgets = state.budgetProgress.filter { bp ->
+                        state.selectedCurrencyCode == null || bp.currencyCode != state.selectedCurrencyCode
+                    }
+                    if (standalonebudgets.isNotEmpty()) {
+                        item { SectionTitle("Budgets") }
+                        items(standalonebudgets) { bp -> BudgetProgressRow(bp) }
                     }
                     if (state.placeStats.isNotEmpty()) {
                         item { SectionTitle("By Place") }
@@ -127,6 +145,11 @@ fun ReportsScreen(vm: ReportsViewModel) {
                     if (state.dailyTotals.isNotEmpty()) {
                         item { SectionTitle("Last 30 Days") }
                         item { DailyLineChartCard(state.dailyTotals) }
+                    }
+                    // Previous month comparison
+                    if (state.prevMonthComparison.isNotEmpty()) {
+                        item { SectionTitle("vs Previous Month") }
+                        items(state.prevMonthComparison) { cc -> PrevMonthRow(cc) }
                     }
                 }
             }
@@ -190,17 +213,162 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun StatRow(label: String, value: Long, total: Long, currencyCode: String, onClick: () -> Unit = {}) {
+private fun StatRow(label: String, value: Long, total: Long, currencyCode: String, budget: BudgetProgress? = null, onClick: () -> Unit = {}) {
     val fraction = if (total > 0) value.toFloat() / total.toFloat() else 0f
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth().height(4.dp))
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth().height(4.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(MoneyFormatter.formatRaw(value, currencyCode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.width(8.dp))
-        Text(MoneyFormatter.formatRaw(value, currencyCode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (budget != null) {
+            val budgetFraction = budget.percent / 100f
+            val budgetColor = when {
+                budget.isOver -> MaterialTheme.colorScheme.error
+                budget.isWarning -> Color(0xFFF57F17)
+                else -> Color(0xFF4CAF50)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { budgetFraction },
+                    modifier = Modifier.weight(1f).height(3.dp),
+                    color = budgetColor,
+                    trackColor = budgetColor.copy(alpha = 0.2f)
+                )
+                Text(
+                    "${budget.percent}% of ${MoneyFormatter.formatRaw(budget.limitMinor, budget.currencyCode)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = budgetColor
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun SafeToSpendCard(sts: SafeToSpendInfo) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (sts.isOverBudget) MaterialTheme.colorScheme.errorContainer
+                            else Color(0xFF1B5E20).copy(alpha = 0.12f)
+        )
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(
+                if (sts.isOverBudget) Icons.Default.TrendingDown else Icons.Default.Savings,
+                null,
+                Modifier.size(28.dp),
+                tint = if (sts.isOverBudget) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+            )
+            Column {
+                if (sts.isOverBudget) {
+                    Text("Over budget", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "Over by ${MoneyFormatter.formatRaw(sts.overBudgetByMinor, sts.currencyCode)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text("Recommended daily: 0 ${sts.currencyCode}", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("Safe to spend today", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        MoneyFormatter.formatRaw(sts.dailyAmountMinor, sts.currencyCode),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF4CAF50)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetProgressRow(bp: BudgetProgress) {
+    val budgetColor = when {
+        bp.isOver -> MaterialTheme.colorScheme.error
+        bp.isWarning -> Color(0xFFF57F17)
+        else -> Color(0xFF4CAF50)
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                bp.categoryIcon?.let { Text(it) }
+                Text(bp.categoryName, style = MaterialTheme.typography.bodyMedium)
+                if (bp.isOver) {
+                    Icon(Icons.Default.Warning, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            Text(
+                "${MoneyFormatter.formatRaw(bp.spentMinor, bp.currencyCode)} / ${MoneyFormatter.formatRaw(bp.limitMinor, bp.currencyCode)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = budgetColor,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        LinearProgressIndicator(
+            progress = { (bp.percent / 100f).coerceAtMost(1f) },
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(6.dp),
+            color = budgetColor,
+            trackColor = budgetColor.copy(alpha = 0.18f)
+        )
+        Text("${bp.percent}% used", style = MaterialTheme.typography.labelSmall, color = budgetColor)
+    }
+    HorizontalDivider(Modifier.padding(start = 16.dp))
+}
+
+@Composable
+private fun UnusualWarningRow(w: UnusualWarning) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.TrendingUp, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
+            Column(Modifier.weight(1f)) {
+                val iconPart = w.categoryIcon?.let { "$it " } ?: ""
+                Text(
+                    "${iconPart}${w.categoryName} is ${w.increasePercent}% higher than usual",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "This month: ${MoneyFormatter.formatRaw(w.currentMinor, w.currencyCode)}  ·  Avg: ${MoneyFormatter.formatRaw(w.avgMinor, w.currencyCode)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrevMonthRow(cc: CategoryComparison) {
+    val diffColor = if (cc.isUp) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+    val diffIcon = if (cc.isUp) Icons.Default.TrendingUp else Icons.Default.TrendingDown
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            cc.categoryIcon?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            Text(cc.categoryName, style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(diffIcon, null, Modifier.size(16.dp), tint = diffColor)
+            val sign = if (cc.isUp) "+" else ""
+            Text(
+                "$sign${MoneyFormatter.formatRaw(kotlin.math.abs(cc.diffMinor), cc.currencyCode)}",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = diffColor
+            )
+        }
+    }
+    HorizontalDivider(Modifier.padding(start = 16.dp))
 }
 
 @Composable

@@ -23,7 +23,8 @@ data class ExpenseInput(
     val defaultEquivalentAmountMinorAtSave: Long? = null,
     val exchangeRateUsed: Double? = null,
     val exchangeRateProviderUsed: String? = null,
-    val exchangeRateDate: String? = null
+    val exchangeRateDate: String? = null,
+    val clientSaveId: String? = null
 )
 
 sealed class ExpenseResult {
@@ -62,11 +63,15 @@ class AddExpenseUseCase(private val repo: ExpenseRepository, private val log: Lo
             defaultEquivalentAmountMinorAtSave = input.defaultEquivalentAmountMinorAtSave,
             exchangeRateUsed = input.exchangeRateUsed,
             exchangeRateProviderUsed = input.exchangeRateProviderUsed,
-            exchangeRateDate = input.exchangeRateDate
+            exchangeRateDate = input.exchangeRateDate,
+            clientSaveId = input.clientSaveId
         )
-        repo.insert(entity)
-        log.info("expense", "expense_created id=${entity.id} currency=${input.currencyCode} provider=${input.exchangeRateProviderUsed ?: "none"}")
-        return ExpenseResult.Success(entity.id)
+        val savedId = repo.saveExpenseOnce(entity)
+        if (!input.clientSaveId.isNullOrBlank() && savedId != entity.id) {
+            log.info("expense", "expense_save_duplicate_clientSaveId_detected clientSaveId=${input.clientSaveId}")
+        }
+        log.info("expense", "expense_created id=$savedId currency=${input.currencyCode} provider=${input.exchangeRateProviderUsed ?: "none"}")
+        return ExpenseResult.Success(savedId)
     }
 }
 
@@ -90,7 +95,8 @@ class UpdateExpenseUseCase(private val repo: ExpenseRepository, private val log:
             defaultEquivalentAmountMinorAtSave = input.defaultEquivalentAmountMinorAtSave,
             exchangeRateUsed = input.exchangeRateUsed,
             exchangeRateProviderUsed = input.exchangeRateProviderUsed,
-            exchangeRateDate = input.exchangeRateDate
+            exchangeRateDate = input.exchangeRateDate,
+            needsSubcatReview = false
         )
         repo.update(updated)
         log.info("expense", "expense_updated id=$id")

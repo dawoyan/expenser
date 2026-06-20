@@ -6,7 +6,9 @@ import java.time.LocalDate
 enum class CurrencyCode(val code: String, val symbol: String, val minorMultiplier: Int) {
     AMD("AMD", "֏", 1),
     USD("USD", "$", 100),
-    GEL("GEL", "₾", 100);
+    EUR("EUR", "€", 100),
+    GEL("GEL", "₾", 100),
+    RUB("RUB", "₽", 100);
 
     companion object {
         fun fromCode(code: String) = entries.firstOrNull { it.code == code } ?: AMD
@@ -25,12 +27,32 @@ data class Place(
     val longitude: Double? = null,
     val radiusMeters: Int? = 150,
     val aliases: String? = null,
-    val autoDetectEnabled: Boolean = true
+    val autoDetectEnabled: Boolean = true,
+    val normalizedKey: String = "",
+    val mergedIntoPlaceId: String? = null
+)
+
+data class PlaceAlias(
+    val id: String,
+    val placeId: String,
+    val aliasText: String,
+    val normalizedAliasKey: String,
+    val source: String,
+    val useCount: Int
 )
 
 data class Subcategory(val id: String, val categoryId: String, val placeId: String?, val name: String, val sortOrder: Int, val isActive: Boolean, val icon: String? = null)
 
-data class MoneySource(val id: String, val name: String, val type: String, val last4: String?, val sortOrder: Int, val isActive: Boolean)
+data class MoneySource(
+    val id: String,
+    val name: String,
+    val type: String,   // CASH, CARD, BANK_ACCOUNT, E_PAY, OTHER
+    val last4: String?,
+    val sortOrder: Int,
+    val isActive: Boolean,
+    val linkedMoneySourceId: String? = null,
+    val requiresMonthlyBankImport: Boolean = false
+)
 
 data class Expense(
     val id: String,
@@ -43,7 +65,8 @@ data class Expense(
     val note: String?,
     val expenseDateTime: Instant,
     val sourceType: String,
-    val linkedToPayId: String?
+    val linkedToPayId: String?,
+    val needsSubcatReview: Boolean = false
 )
 
 enum class ToPayStatus {

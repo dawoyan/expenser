@@ -11,6 +11,9 @@ data class SourceAggregate(val moneySourceId: String, val total: Long, val count
 data class DailyAggregate(val dayEpoch: Long, val total: Long, val count: Int)
 data class TotalResult(val total: Long?, val count: Int)
 data class CurrencyTotal(val currencyCode: String, val total: Long, val count: Int)
+data class SubcatUsage(val subcategoryId: String, val count: Int)
+data class SourceUsage(val moneySourceId: String, val count: Int)
+data class PlaceUsage(val placeId: String, val count: Int)
 
 @Dao
 interface ExpenseDao {
@@ -28,6 +31,9 @@ interface ExpenseDao {
 
     @Query("SELECT * FROM expenses WHERE id = :id")
     suspend fun getById(id: String): ExpenseEntity?
+
+    @Query("SELECT * FROM expenses WHERE clientSaveId = :clientSaveId LIMIT 1")
+    suspend fun getByClientSaveId(clientSaveId: String): ExpenseEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ExpenseEntity)
@@ -89,9 +95,33 @@ interface ExpenseDao {
     @Query("SELECT COUNT(*) FROM expenses WHERE isDeleted = 0 AND placeId = :placeId")
     suspend fun countByPlace(placeId: String): Int
 
+    @Query("SELECT COUNT(*) FROM expenses WHERE isDeleted = 0 AND categoryId = :categoryId")
+    suspend fun countByCategory(categoryId: String): Int
+
+    @Query("UPDATE expenses SET categoryId = :newCategoryId, subcategoryId = :newSubcatId WHERE categoryId = :oldCategoryId AND isDeleted = 0")
+    suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String, newSubcatId: String?)
+
     @Query("UPDATE expenses SET placeId = :newPlaceId WHERE placeId = :oldPlaceId AND isDeleted = 0")
     suspend fun reassignPlace(oldPlaceId: String, newPlaceId: String?)
 
     @Query("UPDATE expenses SET subcategoryId = :newSubcatId WHERE subcategoryId = :oldSubcatId AND isDeleted = 0")
     suspend fun reassignSubcategory(oldSubcatId: String, newSubcatId: String?)
+
+    @Query("UPDATE expenses SET subcategoryId = :newSubcatId, needsSubcatReview = 1, updatedAt = :now WHERE subcategoryId = :oldSubcatId AND isDeleted = 0")
+    suspend fun reassignSubcategoryWithReview(oldSubcatId: String, newSubcatId: String?, now: Long)
+
+    @Query("UPDATE expenses SET needsSubcatReview = 0, updatedAt = :now WHERE id = :id")
+    suspend fun clearSubcatReview(id: String, now: Long)
+
+    @Query("SELECT COUNT(*) FROM expenses WHERE isDeleted = 0 AND subcategoryId = :subcatId")
+    suspend fun countBySubcat(subcatId: String): Int
+
+    @Query("SELECT subcategoryId, COUNT(*) as count FROM expenses WHERE isDeleted = 0 AND subcategoryId IS NOT NULL GROUP BY subcategoryId")
+    suspend fun usageBySubcat(): List<SubcatUsage>
+
+    @Query("SELECT moneySourceId, COUNT(*) as count FROM expenses WHERE isDeleted = 0 GROUP BY moneySourceId")
+    suspend fun usageBySource(): List<SourceUsage>
+
+    @Query("SELECT placeId, COUNT(*) as count FROM expenses WHERE isDeleted = 0 AND placeId IS NOT NULL GROUP BY placeId")
+    suspend fun usageByPlace(): List<PlaceUsage>
 }

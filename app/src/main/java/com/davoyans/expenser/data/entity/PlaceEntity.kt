@@ -1,10 +1,15 @@
 package com.davoyans.expenser.data.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.time.Instant
 
-@Entity(tableName = "places")
+@Entity(
+    tableName = "places",
+    indices = [Index("normalizedKey"), Index("mergedIntoPlaceId")]
+)
 data class PlaceEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -16,5 +21,8 @@ data class PlaceEntity(
     val aliases: String? = null,
     val autoDetectEnabled: Boolean = true,
     val createdAt: Instant,
-    val updatedAt: Instant
+    val updatedAt: Instant,
+    @ColumnInfo(name = "normalizedKey")
+    val normalizedKey: String,
+    val mergedIntoPlaceId: String? = null
 )

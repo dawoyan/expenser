@@ -1,16 +1,30 @@
 package com.davoyans.expenser.data.repository
 
 import com.davoyans.expenser.data.dao.CategoryPlaceCrossRefDao
+import com.davoyans.expenser.data.dao.PlaceAliasDao
 import com.davoyans.expenser.data.dao.PlaceDao
 import com.davoyans.expenser.data.entity.CategoryPlaceCrossRefEntity
+import com.davoyans.expenser.data.entity.PlaceAliasEntity
 import com.davoyans.expenser.data.entity.PlaceEntity
+import com.davoyans.expenser.data.entity.PlaceFactory
 import com.davoyans.expenser.domain.model.Place
+import com.davoyans.expenser.util.PlaceNameNormalizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.util.UUID
 
-class PlaceRepository(private val dao: PlaceDao, private val crossRefDao: CategoryPlaceCrossRefDao) {
+class PlaceRepository(
+    private val dao: PlaceDao,
+    private val crossRefDao: CategoryPlaceCrossRefDao,
+    private val aliasDao: PlaceAliasDao? = null
+) {
+
+    fun getActiveCanonical(): Flow<List<Place>> =
+        dao.getActiveCanonical().map { it.map(::toDomain) }
+
+    suspend fun getActiveCanonicalOnce(): List<Place> =
+        dao.getActiveCanonicalOnce().map(::toDomain)
 
     fun getByCategory(categoryId: String): Flow<List<Place>> =
         dao.getByCategory(categoryId).map { it.map(::toDomain) }
@@ -55,7 +69,7 @@ class PlaceRepository(private val dao: PlaceDao, private val crossRefDao: Catego
         categoryId: String? = null
     ): Place {
         val now = Instant.now()
-        val entity = PlaceEntity(
+        val entity = PlaceFactory.create(
             id = UUID.randomUUID().toString(),
             name = name,
             sortOrder = sortOrder,
@@ -88,7 +102,7 @@ class PlaceRepository(private val dao: PlaceDao, private val crossRefDao: Catego
 
     suspend fun update(id: String, name: String) {
         val existing = dao.getById(id) ?: return
-        dao.update(existing.copy(name = name, updatedAt = Instant.now()))
+        dao.update(PlaceFactory.rename(existing, name, Instant.now()))
     }
 
     suspend fun updateLocation(id: String, latitude: Double?, longitude: Double?, radiusMeters: Int?, aliases: String?, autoDetectEnabled: Boolean) {
@@ -107,6 +121,81 @@ class PlaceRepository(private val dao: PlaceDao, private val crossRefDao: Catego
         return true
     }
 
+    /** Merge fromPlaceId into toPlaceId. Marks fromPlace inactive + sets mergedIntoPlaceId. */
+    suspend fun mergeInto(fromPlaceId: String, toPlaceId: String, expenseRepo: ExpenseRepository): Int {
+        val from = dao.getById(fromPlaceId) ?: return 0
+        val now = Instant.now()
+
+        // Count affected expenses
+        val affected = expenseRepo.countByPlace(fromPlaceId)
+
+        // Reassign all expenses from fromPlace to toPlace
+        expenseRepo.reassignPlace(fromPlaceId, toPlaceId)
+
+        // Reassign category-place cross-refs
+        val refs = crossRefDao.getCategoriesForPlace(fromPlaceId)
+        refs.forEach { ref ->
+            val exists = crossRefDao.exists(ref.categoryId, toPlaceId)
+            if (!exists) crossRefDao.insert(CategoryPlaceCrossRefEntity(ref.categoryId, toPlaceId))
+            crossRefDao.delete(ref.categoryId, fromPlaceId)
+        }
+
+        // Move aliases to canonical place
+        aliasDao?.reassignToPlace(fromPlaceId, toPlaceId, now.toEpochMilli())
+
+        // Create alias from old name
+        learnAlias(toPlaceId, from.name, "MERGE")
+
+        // Mark old place inactive + merged
+        dao.update(from.copy(isActive = false, mergedIntoPlaceId = toPlaceId, updatedAt = now))
+
+        return affected
+    }
+
+    /** Learn/upsert an alias for a place. */
+    suspend fun learnAlias(placeId: String, rawText: String, source: String) {
+        val ad = aliasDao ?: return
+        val norm = PlaceNameNormalizer.normalize(rawText)
+        val key = norm.normalizedKey
+        if (key.isBlank()) return
+        val now = System.currentTimeMillis()
+        val existing = ad.findByNormalizedKey(key)
+        if (existing != null) {
+            ad.incrementUseCount(existing.id, now)
+        } else {
+            ad.insert(
+                PlaceAliasEntity(
+                    id = UUID.randomUUID().toString(),
+                    placeId = placeId,
+                    aliasText = rawText,
+                    normalizedAliasKey = key,
+                    source = source,
+                    useCount = 1,
+                    lastUsedAt = now,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    /** Populate normalizedKey for all existing places that have an empty key. */
+    suspend fun backfillNormalizedKeys() {
+        repairInvalidNormalizedKeys()
+    }
+
+    suspend fun repairInvalidNormalizedKeys(): Int {
+        val invalidPlaces = dao.getInvalidNormalizedKeyPlaces()
+        if (invalidPlaces.isEmpty()) return 0
+        val now = Instant.now()
+        invalidPlaces.forEach { place ->
+            dao.update(PlaceFactory.repair(place, now))
+        }
+        return invalidPlaces.size
+    }
+
+    suspend fun countInvalidNormalizedKeys(): Int = dao.countInvalidNormalizedKeys()
+
     private fun toDomain(e: PlaceEntity) = Place(
         id = e.id,
         name = e.name,
@@ -116,6 +205,8 @@ class PlaceRepository(private val dao: PlaceDao, private val crossRefDao: Catego
         longitude = e.longitude,
         radiusMeters = e.radiusMeters,
         aliases = e.aliases,
-        autoDetectEnabled = e.autoDetectEnabled
+        autoDetectEnabled = e.autoDetectEnabled,
+        normalizedKey = e.normalizedKey,
+        mergedIntoPlaceId = e.mergedIntoPlaceId
     )
 }

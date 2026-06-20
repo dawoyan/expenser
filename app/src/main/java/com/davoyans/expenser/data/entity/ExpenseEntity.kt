@@ -9,7 +9,8 @@ import java.time.Instant
     tableName = "expenses",
     indices = [
         Index("categoryId"), Index("placeId"), Index("moneySourceId"),
-        Index("expenseDateTime"), Index("isDeleted")
+        Index("expenseDateTime"), Index("isDeleted"),
+        Index(value = ["clientSaveId"], unique = true)
     ]
 )
 data class ExpenseEntity(
@@ -35,6 +36,10 @@ data class ExpenseEntity(
     val exchangeRateUsed: Double? = null,
     val exchangeRateProviderUsed: String? = null,   // MANUAL, FRANKFURTER, ARM_CBA, NONE
     val exchangeRateDate: String? = null,
-    // Added in migration 7→8 (via ALTER TABLE ADD COLUMN — must stay last)
-    val sourceAutoPayId: String? = null
+    // Added in migration 7→8
+    val sourceAutoPayId: String? = null,
+    // Added in migration 15→16
+    val needsSubcatReview: Boolean = false,
+    // Added in migration 19→20
+    val clientSaveId: String? = null
 )

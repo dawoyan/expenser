@@ -18,5 +18,7 @@ data class SubcategoryEntity(
     val isActive: Boolean,
     val createdAt: Instant,
     val updatedAt: Instant,
-    val icon: String? = null
+    val icon: String? = null,
+    val nameRu: String? = null,
+    val nameEn: String? = null
 )

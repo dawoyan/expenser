@@ -16,16 +16,43 @@ class MoneySourceRepository(private val dao: MoneySourceDao) {
     suspend fun getAllOnce(): List<MoneySource> = dao.getAllOnce().map(::toDomain)
     suspend fun getById(id: String): MoneySource? = dao.getById(id)?.let(::toDomain)
 
-    suspend fun add(name: String, type: String, last4: String? = null, note: String? = null, sortOrder: Int = 99): MoneySource {
+    suspend fun add(
+        name: String,
+        type: String,
+        last4: String? = null,
+        note: String? = null,
+        sortOrder: Int = 99,
+        linkedMoneySourceId: String? = null,
+        requiresMonthlyBankImport: Boolean = false
+    ): MoneySource {
         val now = Instant.now()
-        val entity = MoneySourceEntity(UUID.randomUUID().toString(), name, type, last4, note, sortOrder, true, now, now)
+        val entity = MoneySourceEntity(
+            id = UUID.randomUUID().toString(),
+            name = name, type = type, last4 = last4, note = note,
+            sortOrder = sortOrder, isActive = true, createdAt = now, updatedAt = now,
+            linkedMoneySourceId = linkedMoneySourceId,
+            requiresMonthlyBankImport = requiresMonthlyBankImport
+        )
         dao.insert(entity)
         return toDomain(entity)
     }
 
-    suspend fun update(id: String, name: String, type: String, last4: String? = null, note: String? = null) {
+    suspend fun update(
+        id: String,
+        name: String,
+        type: String,
+        last4: String? = null,
+        note: String? = null,
+        linkedMoneySourceId: String? = null,
+        requiresMonthlyBankImport: Boolean = false
+    ) {
         val existing = dao.getById(id) ?: return
-        dao.update(existing.copy(name = name, type = type, last4 = last4, note = note, updatedAt = Instant.now()))
+        dao.update(existing.copy(
+            name = name, type = type, last4 = last4, note = note,
+            linkedMoneySourceId = linkedMoneySourceId,
+            requiresMonthlyBankImport = requiresMonthlyBankImport,
+            updatedAt = Instant.now()
+        ))
     }
 
     suspend fun deactivate(id: String) = dao.deactivate(id, Instant.now().toEpochMilli())
@@ -38,5 +65,10 @@ class MoneySourceRepository(private val dao: MoneySourceDao) {
         return true
     }
 
-    private fun toDomain(e: MoneySourceEntity) = MoneySource(e.id, e.name, e.type, e.last4, e.sortOrder, e.isActive)
+    private fun toDomain(e: MoneySourceEntity) = MoneySource(
+        id = e.id, name = e.name, type = e.type, last4 = e.last4,
+        sortOrder = e.sortOrder, isActive = e.isActive,
+        linkedMoneySourceId = e.linkedMoneySourceId,
+        requiresMonthlyBankImport = e.requiresMonthlyBankImport
+    )
 }

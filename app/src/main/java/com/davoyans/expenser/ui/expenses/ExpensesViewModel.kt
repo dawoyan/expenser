@@ -20,7 +20,8 @@ import java.time.ZoneId
 
 data class ExpenseFilter(
     val categoryId: String? = null,
-    val subcategoryId: String? = null
+    val subcategoryId: String? = null,
+    val sourceType: String? = null  // null = All, "MANUAL", "IMPORT", "TO_PAY", "AUTO_PAY"
 )
 
 data class ExpensesState(
@@ -69,7 +70,8 @@ class ExpensesViewModel(
         expenseRepo.getByPeriod(from, to, ps.cur).map { raw ->
             val filtered = raw.filter { e ->
                 (ps.flt.categoryId == null || e.category?.id == ps.flt.categoryId) &&
-                (ps.flt.subcategoryId == null || e.subcategory?.id == ps.flt.subcategoryId)
+                (ps.flt.subcategoryId == null || e.subcategory?.id == ps.flt.subcategoryId) &&
+                (ps.flt.sourceType == null || e.sourceType == ps.flt.sourceType)
             }
             val grouped = filtered
                 .groupBy { it.expenseDateTime.atZone(ZoneId.systemDefault()).toLocalDate() }
@@ -121,6 +123,7 @@ class ExpensesViewModel(
     }
 
     fun setFilterSubcategory(id: String?) { _filter.update { it.copy(subcategoryId = id) } }
+    fun setFilterSourceType(source: String?) { _filter.update { it.copy(sourceType = source) } }
 
     fun preloadFilterSubcats(catId: String?) {
         _filterSubcats.value = emptyList()
@@ -132,6 +135,7 @@ class ExpensesViewModel(
     }
 
     fun deleteExpense(id: String) = viewModelScope.launch { deleteUseCase.execute(id) }
+    fun clearSubcatReview(id: String) = viewModelScope.launch { expenseRepo.clearSubcatReview(id) }
 
     private fun YearMonth.toRange(): Pair<Long, Long> {
         val zone = ZoneId.systemDefault()

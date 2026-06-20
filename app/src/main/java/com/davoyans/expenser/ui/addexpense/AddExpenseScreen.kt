@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,34 +48,24 @@ fun AddExpenseScreen(
     vm: AddExpenseViewModel,
     editId: String? = null,
     prefillCategoryId: String? = null,
-    onBack: () -> Unit
+    shortcutRequestId: String? = null,
+    onBack: () -> Unit,
+    onSaved: () -> Unit
 ) {
     val state by vm.state.collectAsState()
     val focusRequester = remember { FocusRequester() }
     val context = LocalContext.current
 
-    // Auto-advance triggers (counter: each increment opens the next picker)
     var catOpenTrigger by remember { mutableStateOf(0) }
     var autoOpenSubcatAfterLoad by remember { mutableStateOf(false) }
     var subcatOpenTrigger by remember { mutableStateOf(0) }
-    var autoOpenPlaceAfterLoad by remember { mutableStateOf(false) }
-    var placeOpenTrigger by remember { mutableStateOf(0) }
-    var showAddPlace by remember { mutableStateOf(false) }
 
-    // When subcategories finish loading after category pick, open subcat picker (or fall through to place)
     LaunchedEffect(state.subcategories) {
-        if (autoOpenSubcatAfterLoad) {
-            when {
-                state.subcategories.isNotEmpty() -> { subcatOpenTrigger++; autoOpenSubcatAfterLoad = false }
-                state.places.isNotEmpty() -> { placeOpenTrigger++; autoOpenSubcatAfterLoad = false }
-            }
-        }
-    }
-    // When places finish loading, open place picker if requested
-    LaunchedEffect(state.places) {
-        if (autoOpenPlaceAfterLoad && state.places.isNotEmpty()) {
-            placeOpenTrigger++
-            autoOpenPlaceAfterLoad = false
+        if (autoOpenSubcatAfterLoad && state.subcategories.isNotEmpty()) {
+            subcatOpenTrigger++
+            autoOpenSubcatAfterLoad = false
+        } else if (autoOpenSubcatAfterLoad && state.subcategories.isEmpty()) {
+            autoOpenSubcatAfterLoad = false
         }
     }
 
@@ -84,8 +76,12 @@ fun AddExpenseScreen(
     }
 
     LaunchedEffect(editId) { if (editId != null) vm.loadForEdit(editId) }
-    LaunchedEffect(prefillCategoryId) { if (prefillCategoryId != null) vm.loadForShortcut(prefillCategoryId) }
-    LaunchedEffect(state.saved) { if (state.saved) onBack() }
+    LaunchedEffect(shortcutRequestId, prefillCategoryId) {
+        if (shortcutRequestId != null || prefillCategoryId != null) {
+            vm.loadForShortcut(prefillCategoryId, shortcutRequestId)
+        }
+    }
+    LaunchedEffect(state.saveSuccessToken) { if (state.saveSuccessToken != null) onSaved() }
     LaunchedEffect(Unit) {
         if (editId == null) {
             focusRequester.requestFocus()
@@ -93,8 +89,11 @@ fun AddExpenseScreen(
         }
     }
 
-    val canSave = state.amountText.isNotBlank() && state.selectedCategory != null &&
-            state.selectedMoneySource != null
+    val canSave = state.amountText.isNotBlank() &&
+        state.selectedCategory != null &&
+        state.selectedMoneySource != null &&
+        !state.isSaving &&
+        !state.hasCompletedSave
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -114,10 +113,18 @@ fun AddExpenseScreen(
                         onSelect = { vm.setCurrency(it) }
                     )
                     IconButton(onClick = { vm.save() }, enabled = canSave) {
-                        Icon(
-                            Icons.Default.Check, contentDescription = "Save",
-                            tint = if (canSave) FinancialGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                        )
+                        if (state.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = FinancialGreen
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Check, contentDescription = "Save",
+                                tint = if (canSave) FinancialGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                            )
+                        }
                     }
                 }
             )
@@ -127,7 +134,26 @@ fun AddExpenseScreen(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Nearest place suggestions
+            if (state.isNeedsReview) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                        Text(
+                            "Imported expense — select a category to complete review.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
             if (state.nearestSuggestions.isNotEmpty()) {
                 NearestPlaceSuggestions(
                     suggestions = state.nearestSuggestions,
@@ -138,7 +164,11 @@ fun AddExpenseScreen(
                 )
             }
 
-            // === Amount — prominent financial field ===
+            if (!state.isEditing && state.fastPatterns.isNotEmpty()) {
+                FastAddChips(patterns = state.fastPatterns, onSelect = { vm.applyFastPattern(it) })
+            }
+
+            // Amount field
             val amountFilled = state.amountText.isNotBlank()
             val amountError = state.error?.contains("amount", ignoreCase = true) == true
             val amountBorderColor = when {
@@ -189,6 +219,10 @@ fun AddExpenseScreen(
                         rate.previousRate != null && rate.rate < rate.previousRate -> FinancialGreenLight
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
+                    val equivStr = if (defaultCur.minorFactor > 1)
+                        "%.${defaultCur.decimalDigits}f ${defaultCur.code}".format(equiv.toDouble() / defaultCur.minorFactor)
+                    else
+                        "%,d ${defaultCur.code}".format(equiv)
                     Surface(
                         Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
@@ -199,7 +233,7 @@ fun AddExpenseScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("≈ $equiv ${defaultCur.code}", style = MaterialTheme.typography.bodyMedium, color = rateColor, fontWeight = FontWeight.SemiBold)
+                            Text("≈ $equivStr", style = MaterialTheme.typography.bodyMedium, color = rateColor, fontWeight = FontWeight.SemiBold)
                             Text("1 ${curCur.code} = ${"%.4f".format(rate.rate)} ${defaultCur.code}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -212,7 +246,7 @@ fun AddExpenseScreen(
                 }
             }
 
-            // === Pickers card — compact financial rows ===
+            // Pickers card
             Card(
                 Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -225,7 +259,9 @@ fun AddExpenseScreen(
                     options = state.moneySources,
                     optionLabel = { "${it.name}${if (it.last4 != null) " ···${it.last4}" else ""}" },
                     onSelect = { vm.selectMoneySource(it); catOpenTrigger++ },
-                    isError = state.error?.contains("money", ignoreCase = true) == true
+                    isError = state.error?.contains("money", ignoreCase = true) == true,
+                    boldIds = state.boldSourceIds,
+                    idOf = { it.id }
                 )
                 HorizontalDivider(Modifier.padding(start = 16.dp))
                 CategoryTagPicker(
@@ -234,7 +270,8 @@ fun AddExpenseScreen(
                     options = state.categories,
                     onSelect = { vm.selectCategory(it); autoOpenSubcatAfterLoad = true },
                     isError = state.error?.contains("category", ignoreCase = true) == true,
-                    openTrigger = catOpenTrigger
+                    openTrigger = catOpenTrigger,
+                    boldIds = state.boldCategoryIds
                 )
                 if (state.subcategories.isNotEmpty()) {
                     HorizontalDivider(Modifier.padding(start = 16.dp))
@@ -243,28 +280,26 @@ fun AddExpenseScreen(
                         value = state.selectedSubcategory?.let { "${it.icon?.let { i -> "$i " } ?: ""}${it.name}" } ?: "",
                         options = state.subcategories,
                         optionLabel = { "${it.icon?.let { i -> "$i " } ?: ""}${it.name}" },
-                        onSelect = { vm.selectSubcategory(it); if (state.places.isNotEmpty()) placeOpenTrigger++ else autoOpenPlaceAfterLoad = true },
+                        onSelect = { vm.selectSubcategory(it) },
                         allowClear = state.selectedSubcategory != null,
                         onClear = { vm.selectSubcategory(null) },
-                        openTrigger = subcatOpenTrigger
+                        openTrigger = subcatOpenTrigger,
+                        boldIds = state.boldSubcatIds,
+                        idOf = { it.id }
                     )
                 }
                 if (state.selectedCategory != null) {
                     HorizontalDivider(Modifier.padding(start = 16.dp))
-                    CompactPickerWithAdd(
-                        label = "Place (optional)",
-                        value = state.selectedPlace?.name ?: "",
-                        options = state.places,
-                        optionLabel = { it.name },
-                        onSelect = { vm.selectPlace(it) },
-                        onAdd = { showAddPlace = true },
-                        isError = false,
-                        openTrigger = placeOpenTrigger
+                    PlacePickerRow(
+                        selectedPlace = state.selectedPlace,
+                        pendingText = state.placeSearchQuery,
+                        boldIds = state.boldPlaceIds,
+                        onTap = { vm.openPlaceSelector() },
+                        onClear = { vm.clearPlace() }
                     )
                 }
             }
 
-            // === Note (above date/time) ===
             OutlinedTextField(
                 value = state.note,
                 onValueChange = { vm.setNote(it) },
@@ -272,7 +307,8 @@ fun AddExpenseScreen(
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 3,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { vm.save() }),
+                keyboardActions = KeyboardActions(onDone = { if (!state.isSaving && !state.hasCompletedSave) vm.save() }),
+                enabled = !state.isSaving && !state.hasCompletedSave,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f),
                     unfocusedContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.15f)
@@ -283,7 +319,6 @@ fun AddExpenseScreen(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
-            // === Date + Time + Save (inline, secondary) ===
             DateTimeField(
                 dateTime = state.expenseDateTime,
                 onChanged = { vm.setDateTime(it) },
@@ -294,7 +329,15 @@ fun AddExpenseScreen(
                         enabled = canSave,
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Text(if (state.isEditing) "Upd" else "Save", style = MaterialTheme.typography.labelLarge)
+                        if (state.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(if (state.isEditing) "Upd" else "Save", style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             )
@@ -303,15 +346,28 @@ fun AddExpenseScreen(
         }
     }
 
-    if (showAddPlace) {
-        AddItemDialog(
-            title = "Add Place",
-            hint = "Place name",
-            onConfirm = { name ->
-                vm.quickAddPlace(state.selectedCategory!!.id, name)
-                showAddPlace = false
-            },
-            onDismiss = { showAddPlace = false }
+    // Place selector bottom sheet
+    if (state.placeBottomSheetOpen) {
+        PlaceSelectorSheet(
+            searchQuery = state.placeSearchQuery,
+            contextualSuggestions = state.placeContextualSuggestions,
+            searchResults = state.placeSearchResults,
+            boldPlaceIds = state.boldPlaceIds,
+            onQueryChange = { vm.setPlaceQuery(it) },
+            onSelectExisting = { place, query -> vm.selectPlaceFromSearch(place, query) },
+            onSetPendingNew = { text -> vm.setPendingPlaceText(text) },
+            onDismiss = { vm.closePlaceSelector() }
+        )
+    }
+
+    // Place conflict dialog (shown at save time)
+    if (state.showPlaceConflictDialog && state.conflictCandidate != null) {
+        PlaceConflictDialog(
+            typedName = state.placeSearchQuery,
+            existingPlace = state.conflictCandidate!!,
+            onUseExisting = { vm.useExistingPlace() },
+            onCreateBranch = { vm.createBranchPlace() },
+            onCancel = { vm.dismissPlaceConflict() }
         )
     }
 
@@ -331,6 +387,263 @@ fun AddExpenseScreen(
     }
 }
 
+// ---- Place field row (inside pickers card) ----
+
+@Composable
+private fun PlacePickerRow(
+    selectedPlace: Place?,
+    pendingText: String,
+    boldIds: Set<String>,
+    onTap: () -> Unit,
+    onClear: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onTap).padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Place", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when {
+                selectedPlace != null -> {
+                    val isBold = selectedPlace.id in boldIds
+                    Text(
+                        selectedPlace.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isBold) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+                pendingText.isNotBlank() -> {
+                    Text(
+                        pendingText,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+            }
+        }
+        if (selectedPlace != null || pendingText.isNotBlank()) {
+            IconButton(onClick = onClear, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Clear, null, Modifier.size(16.dp))
+            }
+        } else {
+            Icon(Icons.Default.ExpandMore, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ---- Place selector bottom sheet ----
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaceSelectorSheet(
+    searchQuery: String,
+    contextualSuggestions: List<PlaceOption>,
+    searchResults: List<PlaceOption>,
+    boldPlaceIds: Set<String>,
+    onQueryChange: (String) -> Unit,
+    onSelectExisting: (Place, String) -> Unit,
+    onSetPendingNew: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            // Preserve typed text as pending when dismissing
+            if (searchQuery.isNotBlank()) onSetPendingNew(searchQuery)
+            else onDismiss()
+        },
+        sheetState = sheetState
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Select Place", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onQueryChange,
+                placeholder = { Text("Search or add place…", style = MaterialTheme.typography.bodyMedium) },
+                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                trailingIcon = if (searchQuery.isNotBlank()) ({
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Clear, null, Modifier.size(16.dp))
+                    }
+                }) else null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            val showSearch = searchQuery.length >= 3
+            val displayItems = if (showSearch) searchResults else contextualSuggestions
+
+            if (searchQuery.length in 1..2) {
+                Text(
+                    "Type at least 3 characters to search",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (displayItems.isNotEmpty()) {
+                Text(
+                    if (showSearch) "Search results" else "Suggested places",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                items(displayItems) { opt ->
+                    PlaceOptionRow(
+                        option = opt,
+                        isBold = opt.place.id in boldPlaceIds,
+                        onClick = { onSelectExisting(opt.place, searchQuery) }
+                    )
+                    HorizontalDivider(Modifier.padding(start = 16.dp))
+                }
+
+                // "Create new" row — shown when query >= 3
+                if (showSearch && searchQuery.isNotBlank()) {
+                    val trimmed = searchQuery.trim()
+                    val alreadyExact = displayItems.any { it.place.name.equals(trimmed, ignoreCase = true) }
+                    if (!alreadyExact) {
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onSetPendingNew(trimmed) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.AddCircleOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Column {
+                                    Text(
+                                        "Create: $trimmed",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        "New place (checked for duplicates on save)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else if (displayItems.isNotEmpty()) {
+                        // Branch option even when exact match exists
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onSetPendingNew(trimmed) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.ForkRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.secondary)
+                                Column {
+                                    Text(
+                                        "Create as branch: $trimmed",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Text(
+                                        "Keep as a separate place",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (displayItems.isEmpty() && searchQuery.length < 3) {
+                    item {
+                        Text(
+                            "No suggestions yet. Type to search all places.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceOptionRow(option: PlaceOption, isBold: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(Icons.Default.Place, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(
+                option.place.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal
+            )
+            val hint = option.matchedAlias?.let { "alias: $it" } ?: option.usageHint
+            if (hint != null) {
+                Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+// ---- Place conflict dialog ----
+
+@Composable
+private fun PlaceConflictDialog(
+    typedName: String,
+    existingPlace: Place,
+    onUseExisting: () -> Unit,
+    onCreateBranch: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Similar place found") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("You typed:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(typedName.trim(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text("Existing place:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(existingPlace.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "What would you like to do?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = onUseExisting, modifier = Modifier.fillMaxWidth()) {
+                    Text("Use existing / unify")
+                }
+                OutlinedButton(onClick = onCreateBranch, modifier = Modifier.fillMaxWidth()) {
+                    Text("Create new branch/place anyway")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    )
+}
+
+// ---- Category chip picker ----
+
 @Composable
 private fun CategoryTagPicker(
     label: String,
@@ -338,7 +651,8 @@ private fun CategoryTagPicker(
     options: List<Category>,
     onSelect: (Category) -> Unit,
     isError: Boolean = false,
-    openTrigger: Int = 0
+    openTrigger: Int = 0,
+    boldIds: Set<String> = emptySet()
 ) {
     var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(openTrigger) { if (openTrigger > 0) expanded = true }
@@ -373,13 +687,14 @@ private fun CategoryTagPicker(
             ) {
                 options.forEach { cat ->
                     val isSelected = cat.id == selected?.id
+                    val isBold = cat.id in boldIds
                     val catColor = cat.color?.let {
                         runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull()
                     }
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelect(cat); expanded = false },
-                        label = { Text(cat.name, style = MaterialTheme.typography.bodySmall) },
+                        label = { Text(cat.name, style = MaterialTheme.typography.bodySmall, fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal) },
                         leadingIcon = when {
                             cat.icon != null -> ({ Text(cat.icon, style = MaterialTheme.typography.labelSmall) })
                             catColor != null -> ({ Box(Modifier.size(8.dp).background(catColor, RoundedCornerShape(50))) })
@@ -407,7 +722,9 @@ private fun <T> CompactPicker(
     isError: Boolean = false,
     allowClear: Boolean = false,
     onClear: (() -> Unit)? = null,
-    openTrigger: Int = 0
+    openTrigger: Int = 0,
+    boldIds: Set<String> = emptySet(),
+    idOf: ((T) -> String)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(openTrigger) { if (openTrigger > 0) expanded = true }
@@ -437,54 +754,12 @@ private fun <T> CompactPicker(
         }
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { opt ->
-                DropdownMenuItem(text = { Text(optionLabel(opt)) }, onClick = { onSelect(opt); expanded = false })
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun <T> CompactPickerWithAdd(
-    label: String,
-    value: String,
-    options: List<T>,
-    optionLabel: (T) -> String,
-    onSelect: (T) -> Unit,
-    onAdd: () -> Unit,
-    isError: Boolean = false,
-    openTrigger: Int = 0
-) {
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(openTrigger) { if (openTrigger > 0) expanded = true }
-
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-        Row(
-            Modifier.fillMaxWidth().menuAnchor().padding(horizontal = 16.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                val isBold = idOf != null && idOf(opt) in boldIds
+                DropdownMenuItem(
+                    text = { Text(optionLabel(opt), fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { onSelect(opt); expanded = false }
                 )
-                if (value.isNotBlank()) {
-                    Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                }
             }
-            Icon(Icons.Default.ExpandMore, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { opt ->
-                DropdownMenuItem(text = { Text(optionLabel(opt)) }, onClick = { onSelect(opt); expanded = false })
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text("+ Add new place") },
-                onClick = { expanded = false; onAdd() },
-                leadingIcon = { Icon(Icons.Default.Add, null) }
-            )
         }
     }
 }
@@ -643,6 +918,34 @@ private fun DateTimeField(dateTime: Instant, onChanged: (Instant) -> Unit, trail
             },
             dismissButton = { TextButton(onClick = { showTimePicker = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun FastAddChips(patterns: List<FastAddPattern>, onSelect: (FastAddPattern) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Quick add",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp)
+        ) {
+            items(patterns) { pattern ->
+                val chipLabel = buildString {
+                    pattern.categoryIcon?.let { append("$it ") }
+                    append(pattern.label)
+                    append(" · ${pattern.moneySourceName}")
+                }
+                SuggestionChip(
+                    onClick = { onSelect(pattern) },
+                    label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                )
+            }
+        }
     }
 }
 

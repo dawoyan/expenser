@@ -56,6 +56,7 @@ class SubcategoryRepository(private val dao: SubcategoryDao) {
     }
 
     suspend fun deleteForce(id: String) = dao.delete(id)
+    suspend fun deleteByCategory(categoryId: String) = dao.deleteByCategory(categoryId)
 
     suspend fun delete(id: String): Boolean {
         if (dao.countUsages(id) > 0) return false

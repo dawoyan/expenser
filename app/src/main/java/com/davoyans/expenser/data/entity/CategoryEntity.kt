@@ -13,5 +13,7 @@ data class CategoryEntity(
     val createdAt: Instant,
     val updatedAt: Instant,
     val color: String? = null,
-    val icon: String? = null
+    val icon: String? = null,
+    val nameRu: String? = null,
+    val nameEn: String? = null
 )

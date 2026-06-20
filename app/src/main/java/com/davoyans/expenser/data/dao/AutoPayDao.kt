@@ -46,4 +46,7 @@ interface AutoPayDao {
 
     @Query("SELECT * FROM auto_pay_occurrence WHERE autoPayId = :autoPayId AND dueDate = :dueDate LIMIT 1")
     suspend fun getOccurrence(autoPayId: String, dueDate: String): AutoPayOccurrenceEntity?
+
+    @Query("SELECT * FROM auto_pay_occurrence ORDER BY createdAt ASC")
+    suspend fun getAllOccurrencesOnce(): List<AutoPayOccurrenceEntity>
 }
