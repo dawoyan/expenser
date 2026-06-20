@@ -1,7 +1,8 @@
 package com.davoyans.expenser.ui.settings
 
 import android.content.Context
-import android.os.Build
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -11,236 +12,577 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.davoyans.expenser.BuildConfig
-import com.davoyans.expenser.data.repository.CurrencyRepository
-import com.davoyans.expenser.data.repository.ExchangeRateRepository
-import com.davoyans.expenser.data.repository.ExpenseRepository
-import com.davoyans.expenser.data.repository.LogRepository
-import com.davoyans.expenser.data.repository.ToPayRepository
+import com.davoyans.expenser.data.db.AppDatabase
+import com.davoyans.expenser.data.importexport.*
+import com.davoyans.expenser.data.repository.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.OutputStream
+import java.io.InputStream
 import java.time.Instant
 import java.time.ZoneId
+import java.util.UUID
+
+data class ImportExportUiState(
+    val message: String? = null,
+    val pendingBackupPreview: BackupRestorePreview? = null,
+    val pendingExpensesImportFileName: String? = null,
+    val pendingExpensesImportSummary: ImportPreviewSummary? = null
+)
 
 class ExportViewModel(
     private val context: Context,
+    private val db: AppDatabase,
     private val expenseRepo: ExpenseRepository,
     private val logRepo: LogRepository,
-    private val toPayRepo: ToPayRepository,
     private val currencyRepo: CurrencyRepository,
-    private val rateRepo: ExchangeRateRepository
+    private val categoryRepo: CategoryRepository,
+    private val subcategoryRepo: SubcategoryRepository,
+    private val placeRepo: PlaceRepository,
+    private val moneySourceRepo: MoneySourceRepository,
+    private val importBatchRepo: ImportBatchRepository,
+    private val reviewItemRepo: ReviewItemRepository
 ) : ViewModel() {
 
-    private val _message = MutableStateFlow<String?>(null)
-    val message = _message.asStateFlow()
+    private val _state = MutableStateFlow(ImportExportUiState())
+    val state = _state.asStateFlow()
 
-    fun exportExpensesCsv(out: OutputStream) = viewModelScope.launch {
+    private var pendingBackupBytes: ByteArray? = null
+    private var pendingExpenseFileName: String? = null
+    private var pendingExpenseFileHash: String? = null
+    private var pendingExpenseRows: List<PreparedExpenserImportRow> = emptyList()
+
+    fun exportExpensesCsv(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
         try {
-            out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-            out.write("id,date,time,original_amount,original_currency,default_currency_at_save,default_equivalent_amount,exchange_rate_used,exchange_rate_provider,exchange_rate_date,category,place,subcategory,money_source,note,source_type,created_at,updated_at\n".toByteArray(Charsets.UTF_8))
-            expenseRepo.getAllOnce().forEach { e ->
-                val dt = e.expenseDateTime.atZone(ZoneId.systemDefault())
-                val row = listOf(
-                    e.id,
-                    dt.toLocalDate().toString(),
-                    dt.toLocalTime().toString(),
-                    e.originalAmountMinor.toString(),
-                    e.originalCurrencyCode,
-                    e.defaultCurrencyCodeAtSave ?: "",
-                    e.defaultEquivalentAmountMinorAtSave?.toString() ?: "",
-                    e.exchangeRateUsed?.toString() ?: "",
-                    e.exchangeRateProviderUsed ?: "",
-                    e.exchangeRateDate ?: "",
-                    e.categoryId,
-                    e.placeId ?: "",
-                    e.subcategoryId ?: "",
-                    e.moneySourceId,
-                    csvEsc(e.note ?: ""),
-                    e.sourceType,
-                    e.createdAt.toString(),
-                    e.updatedAt.toString()
-                ).joinToString(",")
-                out.write((row + "\n").toByteArray(Charsets.UTF_8))
+            val expenses = expenseRepo.getAllOnce().filter { !it.isDeleted }
+            if (expenses.isEmpty()) {
+                logRepo.info("export", "expense_csv_empty")
+                _state.update { it.copy(message = "No expenses found to export") }
+                return@launch
             }
-            out.flush()
-            logRepo.info("export", "expense_csv_exported")
-            _message.value = "Expenses exported successfully"
-        } catch (e: Exception) {
-            _message.value = "Export failed: ${e.message}"
-        }
-    }
-
-    fun exportCurrenciesCsv(out: OutputStream) = viewModelScope.launch {
-        try {
-            out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-            out.write("code,display_name,symbol,is_active,is_default,is_temporary,created_at,updated_at\n".toByteArray(Charsets.UTF_8))
-            currencyRepo.getAll().first().forEach { c ->
-                val row = listOf(c.code, csvEsc(c.displayName ?: ""), csvEsc(c.symbol ?: ""), c.isActive.toString(), c.isDefault.toString(), c.isTemporary.toString(), c.createdAt.toString(), c.updatedAt.toString()).joinToString(",")
-                out.write((row + "\n").toByteArray(Charsets.UTF_8))
-            }
-            out.flush()
-            _message.value = "Currencies exported"
-        } catch (e: Exception) { _message.value = "Export failed: ${e.message}" }
-    }
-
-    fun exportExchangeRatesCsv(out: OutputStream) = viewModelScope.launch {
-        try {
-            out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-            out.write("base_currency,quote_currency,rate,previous_rate,provider,rate_date,fetched_at,is_manual,created_at,updated_at\n".toByteArray(Charsets.UTF_8))
-            rateRepo.getAllOnce().forEach { r ->
-                val row = listOf(r.baseCurrencyCode, r.quoteCurrencyCode, r.rate.toString(), r.previousRate?.toString() ?: "", r.provider, r.rateDate ?: "", r.fetchedAt?.toString() ?: "", r.isManual.toString(), r.createdAt.toString(), r.updatedAt.toString()).joinToString(",")
-                out.write((row + "\n").toByteArray(Charsets.UTF_8))
-            }
-            out.flush()
-            _message.value = "Exchange rates exported"
-        } catch (e: Exception) { _message.value = "Export failed: ${e.message}" }
-    }
-
-    fun exportToPayCsv(out: OutputStream) = viewModelScope.launch {
-        try {
-            out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-            out.write("id,title,amount,currency,category,place,subcategory,planned_money_source,due_date,status,recurrence_type,note,created_at,updated_at\n".toByteArray(Charsets.UTF_8))
-            val items = toPayRepo.getAll().first()
-            items.forEach { item ->
-                val entity = toPayRepo.getById(item.id) ?: return@forEach
-                val row = listOf(
-                    entity.id, csvEsc(entity.title), entity.amountMinor.toString(), entity.currencyCode,
-                    entity.categoryId ?: "", entity.placeId ?: "", entity.subcategoryId ?: "",
-                    entity.plannedMoneySourceId ?: "", entity.dueDate.toString(), entity.status,
-                    entity.recurrenceType, csvEsc(entity.note ?: ""), entity.createdAt.toString(), entity.updatedAt.toString()
-                ).joinToString(",")
-                out.write((row + "\n").toByteArray(Charsets.UTF_8))
-            }
-            out.flush()
-            logRepo.info("export", "topay_csv_exported count=${items.size}")
-            _message.value = "To Pay items exported (${items.size})"
-        } catch (e: Exception) {
-            _message.value = "Export failed: ${e.message}"
-        }
-    }
-
-    fun exportFullBackup(out: OutputStream) = viewModelScope.launch {
-        try {
-            val expenses = expenseRepo.getAllOnce()
-            val sb = StringBuilder()
-            sb.append("{\"exportedAt\":\"${Instant.now()}\",")
-            sb.append("\"appVersion\":\"${BuildConfig.VERSION_NAME}\",")
-            sb.append("\"expenses\":[")
-            expenses.forEachIndexed { i, e ->
-                if (i > 0) sb.append(",")
-                sb.append("{\"id\":\"${e.id}\",\"amountMinor\":${e.amountMinor},\"currency\":\"${e.currencyCode}\",\"originalCurrency\":\"${e.originalCurrencyCode}\",\"category\":\"${e.categoryId}\",\"date\":\"${e.expenseDateTime}\"}")
-            }
-            sb.append("]}")
-            out.write(sb.toString().toByteArray(Charsets.UTF_8))
-            out.flush()
-            logRepo.info("export", "full_backup_exported count=${expenses.size}")
-            _message.value = "Full backup exported (${expenses.size} expenses)"
-        } catch (e: Exception) {
-            _message.value = "Export failed: ${e.message}"
-        }
-    }
-
-    fun exportDebugLogs(out: OutputStream) = viewModelScope.launch {
-        try {
-            val logs = logRepo.getRecentOnce(1000)
-            val payload = buildString {
-                append("{")
-                append("\"appVersion\":\"${BuildConfig.VERSION_NAME}\",")
-                append("\"buildTime\":\"${BuildConfig.BUILD_TIME}\",")
-                append("\"exportedAt\":\"${Instant.now()}\",")
-                append("\"device\":\"${Build.MANUFACTURER} ${Build.MODEL}\",")
-                append("\"android\":\"${Build.VERSION.RELEASE}\",")
-                append("\"exchangeRateProvider\":\"${rateRepo.getProvider()}\",")
-                append("\"lastRateRefresh\":\"${rateRepo.getLastRefreshAt()}\",")
-                append("\"lastRateError\":\"${rateRepo.getLastError() ?: ""}\",")
-                append("\"logs\":[")
-                logs.forEachIndexed { i, log ->
-                    if (i > 0) append(",")
-                    append("{\"level\":\"${log.level}\",\"tag\":\"${log.tag}\",\"msg\":\"${log.message.replace("\"", "\\\"")}\",\"at\":\"${log.createdAt}\"}")
+            val categories = categoryRepo.getAllOnce().associateBy { it.id }
+            val places = placeRepo.getAllOnce().associateBy { it.id }
+            val subcategories = subcategoryRepo.getAllOnce().associateBy { it.id }
+            val moneySources = moneySourceRepo.getAllOnce().associateBy { it.id }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                out.write((ImportExportSupport.buildCsvRow(ImportExportSupport.expenserExpenseHeaders) + "\n").toByteArray(Charsets.UTF_8))
+                expenses.forEach { expense ->
+                    val amount = if (expense.originalCurrencyCode.uppercase() == "AMD") {
+                        expense.originalAmountMinor.toString()
+                    } else {
+                        "%.2f".format(expense.originalAmountMinor.toDouble() / 100.0)
+                    }
+                    val row = ImportExportSupport.buildCsvRow(
+                        listOf(
+                            expense.id,
+                            expense.clientSaveId,
+                            expense.expenseDateTime.toString(),
+                            amount,
+                            expense.originalCurrencyCode,
+                            expense.categoryId,
+                            categories[expense.categoryId]?.name,
+                            expense.subcategoryId,
+                            expense.subcategoryId?.let { subcategories[it]?.name },
+                            expense.placeId,
+                            expense.placeId?.let { places[it]?.name },
+                            expense.moneySourceId,
+                            moneySources[expense.moneySourceId]?.name,
+                            expense.note,
+                            expense.sourceType,
+                            "",
+                            expense.sourceAutoPayId,
+                            expense.createdAt.toString(),
+                            expense.updatedAt.toString()
+                        )
+                    )
+                    out.write((row + "\n").toByteArray(Charsets.UTF_8))
                 }
-                append("]}")
+                out.flush()
             }
-            out.write(payload.toByteArray(Charsets.UTF_8))
-            out.flush()
-            _message.value = "Logs exported (${logs.size} entries)"
+            logRepo.info("export", "expense_csv_exported", "count=${expenses.size}")
+            _state.update { it.copy(message = "Exported ${expenses.size} expenses") }
         } catch (e: Exception) {
-            _message.value = "Export failed: ${e.message}"
+            logRepo.alwaysLog("ERROR", "ImportExportVM", "expense_export_failed: ${e.message}")
+            _state.update { it.copy(message = "Export failed: ${e.message}") }
         }
     }
 
-    fun clearMessage() { _message.value = null }
+    fun exportCategoriesCsv(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        exportLines(uri, "categories_csv_exported", categoryRepo.getAllOnce(), "No categories found to export") { categories ->
+            buildString {
+                appendLine("id,name,sortOrder,isActive,color,icon,nameRu,nameEn")
+                categories.forEach { category ->
+                    appendLine(
+                        ImportExportSupport.buildCsvRow(
+                            listOf(
+                                category.id,
+                                category.name,
+                                category.sortOrder.toString(),
+                                category.isActive.toString(),
+                                category.color,
+                                category.icon,
+                                null,
+                                null
+                            )
+                        )
+                    )
+                }
+            }
+        }?.let { count ->
+            _state.update { it.copy(message = "Exported $count categories") }
+        }
+    }
 
-    private fun csvEsc(s: String): String =
-        if (s.contains(',') || s.contains('"') || s.contains('\n'))
-            "\"${s.replace("\"", "\"\"")}\"" else s
+    fun exportPlacesCsv(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        exportLines(uri, "places_csv_exported", placeRepo.getAllOnce(), "No places found to export") { places ->
+            buildString {
+                appendLine("id,name,sortOrder,isActive,latitude,longitude,radiusMeters,aliases,autoDetectEnabled,normalizedKey,mergedIntoPlaceId")
+                places.forEach { place ->
+                    appendLine(
+                        ImportExportSupport.buildCsvRow(
+                            listOf(
+                                place.id,
+                                place.name,
+                                place.sortOrder.toString(),
+                                place.isActive.toString(),
+                                place.latitude?.toString(),
+                                place.longitude?.toString(),
+                                place.radiusMeters?.toString(),
+                                place.aliases,
+                                place.autoDetectEnabled.toString(),
+                                place.normalizedKey,
+                                place.mergedIntoPlaceId
+                            )
+                        )
+                    )
+                }
+            }
+        }?.let { count ->
+            _state.update { it.copy(message = "Exported $count places") }
+        }
+    }
+
+    fun exportMoneySourcesCsv(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        exportLines(uri, "money_sources_csv_exported", moneySourceRepo.getAllOnce(), "No money sources found to export") { sources ->
+            buildString {
+                appendLine("id,name,type,last4,isActive")
+                sources.forEach { source ->
+                    appendLine(
+                        ImportExportSupport.buildCsvRow(
+                            listOf(
+                                source.id,
+                                source.name,
+                                source.type,
+                                source.last4,
+                                source.isActive.toString()
+                            )
+                        )
+                    )
+                }
+            }
+        }?.let { count ->
+            _state.update { it.copy(message = "Exported $count money sources") }
+        }
+    }
+
+    fun exportFullBackup(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val bytes = ExpenserBackupZip.export(db)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            _state.update { it.copy(message = "Full Expenser backup exported") }
+        } catch (e: Exception) {
+            logRepo.alwaysLog("ERROR", "ImportExportVM", "backup_export_failed: ${e.message}")
+            _state.update { it.copy(message = "Backup export failed: ${e.message}") }
+        }
+    }
+
+    fun previewFullBackupRestore(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes)
+                ?: throw IllegalArgumentException("Could not read backup file")
+            val preview = ExpenserBackupZip.preview(displayName(uri), bytes)
+            pendingBackupBytes = bytes
+            _state.update { it.copy(pendingBackupPreview = preview, message = null) }
+        } catch (e: Exception) {
+            _state.update { it.copy(message = "Backup preview failed: ${e.message}") }
+        }
+    }
+
+    fun applyFullBackupRestore() = viewModelScope.launch(Dispatchers.IO) {
+        val bytes = pendingBackupBytes ?: return@launch
+        val preview = _state.value.pendingBackupPreview ?: return@launch
+        try {
+            val summary = ExpenserBackupZip.restore(db, bytes)
+            val now = System.currentTimeMillis()
+            importBatchRepo.saveBatch(
+                com.davoyans.expenser.data.entity.ImportBatchEntity(
+                    sourceType = ImportFileType.EXPENSER_BACKUP_ZIP.name,
+                    bankTemplateId = null,
+                    bankName = null,
+                    fileName = preview.fileName,
+                    fileHash = ImportExportSupport.sha256(bytes),
+                    targetYearMonth = Instant.now().toString().take(7),
+                    statementStartDate = null,
+                    statementEndDate = null,
+                    moneySourceId = null,
+                    status = "APPLIED",
+                    rowsTotal = summary.rowsTotal,
+                    rowsMatched = 0,
+                    rowsUpdated = 0,
+                    rowsSuggested = summary.rowsNeedingReview,
+                    rowsInserted = summary.rowsValid,
+                    rowsSkipped = summary.rowsDuplicates + summary.rowsFailed,
+                    createdAt = now,
+                    appliedAt = now,
+                    errorMessage = null
+                )
+            )
+            pendingBackupBytes = null
+            _state.update {
+                it.copy(
+                    pendingBackupPreview = null,
+                    message = "Backup restored: ${summary.rowsValid} expenses available"
+                )
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(message = "Backup restore failed: ${e.message}") }
+        }
+    }
+
+    fun cancelFullBackupRestore() {
+        pendingBackupBytes = null
+        _state.update { it.copy(pendingBackupPreview = null) }
+    }
+
+    fun previewExpenserExpensesImport(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes)
+                ?: throw IllegalArgumentException("Could not read CSV file")
+            val content = bytes.toString(Charsets.UTF_8)
+            val (rows, summary) = ExpenserExpenseCsvImporter.preview(
+                content = content,
+                expenseRepo = expenseRepo,
+                categoryRepo = categoryRepo,
+                subcategoryRepo = subcategoryRepo,
+                placeRepo = placeRepo,
+                moneySourceRepo = moneySourceRepo,
+                currencyRepo = currencyRepo
+            )
+            pendingExpenseRows = rows
+            pendingExpenseFileName = displayName(uri)
+            pendingExpenseFileHash = ImportExportSupport.sha256(bytes)
+            _state.update {
+                it.copy(
+                    pendingExpensesImportFileName = pendingExpenseFileName,
+                    pendingExpensesImportSummary = summary,
+                    message = null
+                )
+            }
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    message = "CSV format not recognized. Choose import type: Expenser expenses CSV, Money Manager CSV, Bank statement CSV, or Manual CSV mapping."
+                )
+            }
+        }
+    }
+
+    fun applyExpenserExpensesImport() = viewModelScope.launch(Dispatchers.IO) {
+        if (pendingExpenseRows.isEmpty()) return@launch
+        try {
+            val summary = ExpenserExpenseCsvImporter.apply(
+                fileName = pendingExpenseFileName ?: "expenses.csv",
+                fileHash = pendingExpenseFileHash ?: UUID.randomUUID().toString(),
+                preparedRows = pendingExpenseRows,
+                expenseRepo = expenseRepo,
+                categoryRepo = categoryRepo,
+                subcategoryRepo = subcategoryRepo,
+                placeRepo = placeRepo,
+                moneySourceRepo = moneySourceRepo,
+                currencyRepo = currencyRepo,
+                importBatchRepo = importBatchRepo,
+                reviewItemRepo = reviewItemRepo
+            )
+            pendingExpenseRows = emptyList()
+            pendingExpenseFileName = null
+            pendingExpenseFileHash = null
+            _state.update {
+                it.copy(
+                    pendingExpensesImportFileName = null,
+                    pendingExpensesImportSummary = null,
+                    message = "Imported ${summary.rowsValid} expenses, ${summary.rowsNeedingReview} need review, ${summary.rowsDuplicates} duplicates skipped"
+                )
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(message = "Expenser CSV import failed: ${e.message}") }
+        }
+    }
+
+    fun cancelExpenserExpensesImport() {
+        pendingExpenseRows = emptyList()
+        pendingExpenseFileName = null
+        pendingExpenseFileHash = null
+        _state.update { it.copy(pendingExpensesImportFileName = null, pendingExpensesImportSummary = null) }
+    }
+
+    fun clearMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
+    private suspend fun <T> exportLines(
+        uri: Uri,
+        logEvent: String,
+        items: List<T>,
+        emptyMessage: String,
+        block: (List<T>) -> String
+    ): Int? {
+        return try {
+            if (items.isEmpty()) {
+                _state.update { it.copy(message = emptyMessage) }
+                null
+            } else {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                    out.write(block(items).toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                logRepo.info("export", logEvent, "count=${items.size}")
+                items.size
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(message = "Export failed: ${e.message}") }
+            null
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) return cursor.getString(index)
+            }
+        }
+        return uri.lastPathSegment ?: "selected_file"
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
-    val message by vm.message.collectAsState()
-    val context = LocalContext.current
-
-    val expCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportExpensesCsv(out) } }
+fun ExportScreen(
+    vm: ExportViewModel,
+    onBack: () -> Unit,
+    onImportMoneyManager: () -> Unit,
+    onImportBankStatement: () -> Unit,
+    onImportHistory: () -> Unit
+) {
+    val state by vm.state.collectAsState()
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri?.let(vm::exportFullBackup)
     }
-    val toPayCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportToPayCsv(out) } }
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::previewFullBackupRestore)
     }
-    val currencyCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportCurrenciesCsv(out) } }
+    val expenserImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::previewExpenserExpensesImport)
     }
-    val ratesCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportExchangeRatesCsv(out) } }
+    val expensesExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let(vm::exportExpensesCsv)
     }
-    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportFullBackup(out) } }
+    val placesExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let(vm::exportPlacesCsv)
     }
-    val logLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let { context.contentResolver.openOutputStream(it)?.use { out -> vm.exportDebugLogs(out) } }
+    val categoriesExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let(vm::exportCategoriesCsv)
+    }
+    val moneySourcesExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let(vm::exportMoneySourcesCsv)
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Export & Backup") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } }) }
+        topBar = {
+            TopAppBar(
+                title = { Text("Import / Export") },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } }
+            )
+        }
     ) { padding ->
-        LazyColumn(Modifier.padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { ExportCard("Export Expenses CSV", "All expenses with original + default currency columns", Icons.Default.TableChart) { expCsvLauncher.launch("expenses_${System.currentTimeMillis()}.csv") } }
-            item { ExportCard("Export To Pay CSV", "All To Pay items in CSV format", Icons.Default.EventNote) { toPayCsvLauncher.launch("topay_${System.currentTimeMillis()}.csv") } }
-            item { ExportCard("Export Currencies CSV", "All currency definitions", Icons.Default.CurrencyExchange) { currencyCsvLauncher.launch("currencies_${System.currentTimeMillis()}.csv") } }
-            item { ExportCard("Export Exchange Rates CSV", "All cached exchange rate data", Icons.Default.Sync) { ratesCsvLauncher.launch("rates_${System.currentTimeMillis()}.csv") } }
-            item { ExportCard("Full JSON Backup", "Complete data backup including all entities", Icons.Default.Backup) { backupLauncher.launch("expenser_backup_${System.currentTimeMillis()}.json") } }
-            item { ExportCard("Export Debug Logs", "App logs with rate/shortcut diagnostics", Icons.Default.BugReport) { logLauncher.launch("expenser_logs_${System.currentTimeMillis()}.json") } }
-            message?.let { msg ->
+        LazyColumn(
+            modifier = Modifier.padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item { SectionTitle("Backup & Restore") }
+            item {
+                ActionCard("Export full Expenser backup", "ZIP with manifest, expenses, categories, places, links, sources, imports and review items", Icons.Default.Archive) {
+                    backupExportLauncher.launch("expenser_backup_${System.currentTimeMillis()}.zip")
+                }
+            }
+            item {
+                ActionCard("Import full Expenser backup", "Restore an Expenser backup ZIP exported by this app", Icons.Default.Restore) {
+                    backupImportLauncher.launch(arrayOf("application/zip", "*/*"))
+                }
+            }
+
+            item { SectionTitle("CSV Import") }
+            item {
+                ActionCard("Import Expenser expenses CSV", "Round-trip import for Expenser expenses export", Icons.Default.TableChart) {
+                    expenserImportLauncher.launch(arrayOf("text/csv", "*/*"))
+                }
+            }
+            item {
+                ActionCard("Import Money Manager CSV", "Money Manager CSV import with preview and manual mapping fallback", Icons.Default.FileUpload, onImportMoneyManager)
+            }
+            item {
+                ActionCard("Import bank statement CSV", "Ameria/MyAmeria and other bank CSV reconciliation flow", Icons.Default.AccountBalance, onImportBankStatement)
+            }
+
+            item { SectionTitle("CSV Export") }
+            item {
+                ActionCard("Export expenses CSV", "Stable Expenser expenses CSV contract", Icons.Default.ReceiptLong) {
+                    expensesExportLauncher.launch("expenses_${System.currentTimeMillis()}.csv")
+                }
+            }
+            item {
+                ActionCard("Export places CSV", "All places with normalized keys and flags", Icons.Default.Place) {
+                    placesExportLauncher.launch("places_${System.currentTimeMillis()}.csv")
+                }
+            }
+            item {
+                ActionCard("Export categories CSV", "All categories with names and status", Icons.Default.Category) {
+                    categoriesExportLauncher.launch("categories_${System.currentTimeMillis()}.csv")
+                }
+            }
+            item {
+                ActionCard("Export money sources CSV", "All cards, cash and bank accounts", Icons.Default.AccountBalanceWallet) {
+                    moneySourcesExportLauncher.launch("money_sources_${System.currentTimeMillis()}.csv")
+                }
+            }
+
+            item { SectionTitle("Import History") }
+            item { ActionCard("Bank imports", "View applied bank CSV imports and rollback", Icons.Default.History, onImportHistory) }
+            item { ActionCard("Manual imports", "View Expenser CSV and Money Manager imports", Icons.Default.HistoryEdu, onImportHistory) }
+            item { ActionCard("Backup restores", "View full backup restore history", Icons.Default.RestorePage, onImportHistory) }
+
+            state.pendingBackupPreview?.let { preview ->
                 item {
-                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                        Text(msg, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                    PreviewCard(
+                        title = "Backup Restore Preview",
+                        body = listOf(
+                            "File: ${preview.fileName}",
+                            "Files: ${preview.entryCount}",
+                            "Expenses: ${preview.importSummary.rowsTotal}",
+                            "Included: ${preview.files.joinToString(", ")}"
+                        ),
+                        confirmLabel = "Apply Restore",
+                        onConfirm = vm::applyFullBackupRestore,
+                        onCancel = vm::cancelFullBackupRestore
+                    )
+                }
+            }
+
+            if (state.pendingExpensesImportSummary != null && state.pendingExpensesImportFileName != null) {
+                val summary = state.pendingExpensesImportSummary!!
+                item {
+                    PreviewCard(
+                        title = "Expenser CSV Import Preview",
+                        body = listOf(
+                            "File: ${state.pendingExpensesImportFileName}",
+                            "Rows total: ${summary.rowsTotal}",
+                            "Rows valid: ${summary.rowsValid}",
+                            "Rows needing review: ${summary.rowsNeedingReview}",
+                            "Rows duplicates: ${summary.rowsDuplicates}",
+                            "Rows failed: ${summary.rowsFailed}"
+                        ),
+                        confirmLabel = "Apply Import",
+                        onConfirm = vm::applyExpenserExpensesImport,
+                        onCancel = vm::cancelExpenserExpensesImport
+                    )
+                }
+            }
+
+            state.message?.let { message ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            IconButton(onClick = vm::clearMessage) { Icon(Icons.Default.Close, null) }
+                        }
                     }
                 }
             }
-            item { Spacer(Modifier.height(40.dp)) }
         }
     }
 }
 
 @Composable
-private fun ExportCard(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
+private fun SectionTitle(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold
+    )
+}
+
+@Composable
+private fun ActionCard(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(icon, null, Modifier.padding(top = 2.dp))
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Button(onClick = onClick) { Text("Export") }
+            Button(onClick = onClick) { Text("Open") }
+        }
+    }
+}
+
+@Composable
+private fun PreviewCard(
+    title: String,
+    body: List<String>,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            body.forEach { line ->
+                Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                Button(onClick = onConfirm, modifier = Modifier.weight(1f)) { Text(confirmLabel) }
+            }
         }
     }
 }

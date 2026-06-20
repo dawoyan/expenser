@@ -24,10 +24,11 @@ fun SettingsScreen(
     onExchangeRates: () -> Unit,
     onToPayDefaults: () -> Unit,
     onAddExpensePrefs: () -> Unit,
-    onExport: () -> Unit,
-    onDiagnostics: () -> Unit,
-    onImportCsv: () -> Unit,
-    onAutoExport: () -> Unit
+    onImportExport: () -> Unit,
+    onAbout: () -> Unit,
+    onBudgets: () -> Unit,
+    onNeedsReview: () -> Unit,
+    onMaintenance: () -> Unit
 ) {
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
         LazyColumn(Modifier.padding(padding)) {
@@ -35,24 +36,28 @@ fun SettingsScreen(
             item { SettingsItem(Icons.Default.Category, "Categories", "Add, edit, reorder categories", onCategories) }
             item { SettingsItem(Icons.Default.Place, "Places", "Manage places per category", onPlaces) }
             item { SettingsItem(Icons.Default.Bookmark, "Subcategories", "Manage subcategories", onSubcategories) }
-            item { SettingsItem(Icons.Default.AccountBalanceWallet, "Money Sources", "Cards, cash, bank accounts", onMoneySources) }
+            item { SettingsItem(Icons.Default.AccountBalanceWallet, "Money Sources", "Cards, cash, bank accounts, e-wallets", onMoneySources) }
 
             item { SettingsGroup("Currency") }
             item { SettingsItem(Icons.Default.CurrencyExchange, "Currencies", "Add, set default and temporary currencies", onCurrencies) }
             item { SettingsItem(Icons.Default.Sync, "Exchange Rates", "Provider, manual rates, refresh", onExchangeRates) }
 
+            item { SettingsGroup("Spend Less") }
+            item { SettingsItem(Icons.Default.Savings, "Monthly Budgets", "Set limits per category, track safe-to-spend", onBudgets) }
+            item { SettingsItem(Icons.Default.Inbox, "Needs Review", "Possible duplicates, unusual spending, import alerts", onNeedsReview) }
+
             item { SettingsGroup("Preferences") }
             item { SettingsItem(Icons.Default.Schedule, "To Pay Defaults", "Default reminder and recurrence", onToPayDefaults) }
             item { SettingsItem(Icons.Default.AddLocation, "Add Expense Preferences", "Nearest-place detection, location", onAddExpensePrefs) }
 
-            item { SettingsGroup("Export & Debug") }
-            item { SettingsItem(Icons.Default.FileUpload, "Import from CSV", "Money Manager / Expenser CSV", onImportCsv) }
-            item { SettingsItem(Icons.Default.FileDownload, "Export & Backup", "CSV, JSON export", onExport) }
-            item { SettingsItem(Icons.Default.Schedule, "Auto Export", "Scheduled ZIP export to Documents folder", onAutoExport) }
-            item { SettingsItem(Icons.Default.BugReport, "Debug Logs", "View and export app logs", onDiagnostics) }
+            item { SettingsGroup("Import & Export") }
+            item { SettingsItem(Icons.Default.ImportExport, "Import / Export", "Backups, CSV import/export, and import history", onImportExport) }
+
+            item { SettingsGroup("Maintenance") }
+            item { SettingsItem(Icons.Default.Build, "Maintenance", "Find duplicate expenses and run cleanup helpers", onMaintenance) }
 
             item { SettingsGroup("About") }
-            item { SettingsItem(Icons.Default.Info, "About Expenser", "Version 1.0 · Built ${BuildConfig.BUILD_TIME}") {} }
+            item { SettingsItem(Icons.Default.Info, "About Expenser", "Version ${BuildConfig.VERSION_NAME} · Logs & diagnostics", onAbout) }
         }
     }
 }
