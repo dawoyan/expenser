@@ -477,23 +477,6 @@ fun ExportScreen(
             item { ActionCard("Manual imports", "View Expenser CSV and Money Manager imports", Icons.Default.HistoryEdu, onImportHistory) }
             item { ActionCard("Backup restores", "View full backup restore history", Icons.Default.RestorePage, onImportHistory) }
 
-            state.pendingBackupPreview?.let { preview ->
-                item {
-                    PreviewCard(
-                        title = "Backup Restore Preview",
-                        body = listOf(
-                            "File: ${preview.fileName}",
-                            "Files: ${preview.entryCount}",
-                            "Expenses: ${preview.importSummary.rowsTotal}",
-                            "Included: ${preview.files.joinToString(", ")}"
-                        ),
-                        confirmLabel = "Apply Restore",
-                        onConfirm = vm::applyFullBackupRestore,
-                        onCancel = vm::cancelFullBackupRestore
-                    )
-                }
-            }
-
             if (state.pendingExpensesImportSummary != null && state.pendingExpensesImportFileName != null) {
                 val summary = state.pendingExpensesImportSummary!!
                 item {
@@ -531,6 +514,21 @@ fun ExportScreen(
                 }
             }
         }
+    }
+
+    state.pendingBackupPreview?.let { preview ->
+        PreviewDialog(
+            title = "Backup Restore Preview",
+            body = listOf(
+                "File: ${preview.fileName}",
+                "Files: ${preview.entryCount}",
+                "Expenses: ${preview.importSummary.rowsTotal}",
+                "Included: ${preview.files.joinToString(", ")}"
+            ),
+            confirmLabel = "Apply Restore",
+            onConfirm = vm::applyFullBackupRestore,
+            onCancel = vm::cancelFullBackupRestore
+        )
     }
 }
 
@@ -585,4 +583,33 @@ private fun PreviewCard(
             }
         }
     }
+}
+
+@Composable
+private fun PreviewDialog(
+    title: String,
+    body: List<String>,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(title, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                body.forEach { line ->
+                    Text(line, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onCancel) { Text("Cancel") }
+        }
+    )
 }
