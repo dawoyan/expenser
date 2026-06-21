@@ -35,7 +35,8 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(localProps.getProperty("RELEASE_STORE_FILE", ""))
+            val storePath = localProps.getProperty("RELEASE_STORE_FILE", "")
+            if (storePath.isNotEmpty()) storeFile = file(storePath)
             storePassword = localProps.getProperty("RELEASE_STORE_PASSWORD", "")
             keyAlias = localProps.getProperty("RELEASE_KEY_ALIAS", "")
             keyPassword = localProps.getProperty("RELEASE_KEY_PASSWORD", "")
@@ -60,14 +61,51 @@ android {
     }
 }
 
-tasks.register("renameDebugApk") {
+val outputDir = File(System.getProperty("user.home"), "android")
+
+fun copyArtifact(src: File, destName: String) {
+    if (!src.exists()) return
+    outputDir.mkdirs()
+    src.copyTo(outputDir.resolve(destName), overwrite = true)
+}
+
+tasks.register("exportDebugApk") {
     doLast {
-        val apkDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
-        val src = apkDir.resolve("app-debug.apk")
-        if (src.exists()) src.copyTo(apkDir.resolve("expenser-debug.apk"), overwrite = true)
+        val version = android.defaultConfig.versionName
+        val src = layout.buildDirectory.dir("outputs/apk/debug").get().asFile.resolve("app-debug.apk")
+        copyArtifact(src, "Expenser-$version-debug.apk")
     }
 }
-tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("renameDebugApk") }
+tasks.register("exportReleaseApk") {
+    doLast {
+        val version = android.defaultConfig.versionName
+        val src = layout.buildDirectory.dir("outputs/apk/release").get().asFile.resolve("app-release.apk")
+        copyArtifact(src, "Expenser-$version.apk")
+    }
+}
+tasks.register("exportReleaseAab") {
+    doLast {
+        val version = android.defaultConfig.versionName
+        val src = layout.buildDirectory.dir("outputs/bundle/release").get().asFile.resolve("app-release.aab")
+        copyArtifact(src, "Expenser-$version.aab")
+    }
+}
+
+val adb = "${System.getProperty("user.home")}/Library/Android/sdk/platform-tools/adb"
+
+tasks.register("deployDebug") {
+    dependsOn("assembleDebug")
+    doLast {
+        val version = android.defaultConfig.versionName
+        val apk = outputDir.resolve("Expenser-$version-debug.apk")
+        ProcessBuilder(adb, "install", "-r", apk.absolutePath)
+                .inheritIO().start().waitFor()
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("exportDebugApk") }
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy("exportReleaseApk") }
+tasks.matching { it.name == "bundleRelease" }.configureEach { finalizedBy("exportReleaseAab") }
 
 kotlin { jvmToolchain(17) }
 
