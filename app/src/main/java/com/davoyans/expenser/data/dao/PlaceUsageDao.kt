@@ -21,6 +21,9 @@ interface PlaceUsageDao {
     @Query("SELECT * FROM place_usage WHERE placeId = :placeId AND categoryId = :categoryId AND subcategoryId IS NULL LIMIT 1")
     suspend fun findWithoutSubcat(placeId: String, categoryId: String): PlaceUsageEntity?
 
+    @Query("SELECT * FROM place_usage WHERE placeId = :placeId ORDER BY useCount DESC, lastUsedAt DESC LIMIT 1")
+    suspend fun getTopForPlace(placeId: String): PlaceUsageEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(entity: PlaceUsageEntity)
 

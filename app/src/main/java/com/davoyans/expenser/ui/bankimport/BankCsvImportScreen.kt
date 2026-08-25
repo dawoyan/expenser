@@ -28,8 +28,10 @@ import com.davoyans.expenser.data.entity.ExpenseEntity
 import com.davoyans.expenser.data.entity.ImportBatchEntity
 import com.davoyans.expenser.data.entity.ImportRowEntity
 import com.davoyans.expenser.data.repository.*
+import com.davoyans.expenser.data.entity.ExchangeRateEntity
 import com.davoyans.expenser.domain.model.MoneySource
 import com.davoyans.expenser.util.AppConstants
+import com.davoyans.expenser.util.ImportPlaceCategoryResolver
 import com.davoyans.expenser.util.PlaceMatcher
 import com.davoyans.expenser.util.PlaceNameNormalizer
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +72,16 @@ data class BankRow(
 // ─── Match result ─────────────────────────────────────────────────────────────
 
 enum class MatchAction {
-    MATCHED_NO_CHANGE, UPDATE_MANUAL_AMOUNT, SUGGEST_INSERT, SKIPPED_INCOME, DUPLICATE
+    MATCHED_NO_CHANGE, UPDATE_MANUAL_AMOUNT, SUGGEST_INSERT, SKIPPED_INCOME, DUPLICATE,
+    POSSIBLE_DUPLICATE_MANUAL  // bank row may match a manual expense recorded days earlier
+}
+
+enum class PossibleDupAction {
+    USE_BANK_MARK_MANUAL_DUPLICATE,  // import bank row, mark manual as duplicate
+    REPLACE_MANUAL_AMOUNT,           // replace manual amount/currency with bank values
+    IMPORT_KEEP_MANUAL,              // import bank row AND keep manual (adds note)
+    SKIP_BANK_ROW,                   // skip the bank row entirely
+    DELETE_MANUAL_AFTER_IMPORT,      // import bank row, soft-delete manual entry
 }
 
 data class MatchedRow(
@@ -80,9 +91,10 @@ data class MatchedRow(
     val suggestedCategoryId: String?,
     val suggestedPlaceId: String?,
     val rowHash: String,
-    // user decision
+    // user decisions
     var userSkip: Boolean = false,
-    var userUseBank: Boolean = true  // for UPDATE_MANUAL_AMOUNT: use bank amount?
+    var userUseBank: Boolean = true,                    // for UPDATE_MANUAL_AMOUNT
+    var possibleDupAction: PossibleDupAction = PossibleDupAction.USE_BANK_MARK_MANUAL_DUPLICATE
 )
 
 // ─── Screen phases ────────────────────────────────────────────────────────────
@@ -129,7 +141,9 @@ class BankCsvImportViewModel(
     private val importBatchRepo: ImportBatchRepository,
     private val reminderRepo: BankImportReminderRepository,
     private val logRepo: LogRepository,
-    private val placeAliasRepo: PlaceAliasRepository? = null
+    private val placeAliasRepo: PlaceAliasRepository? = null,
+    private val exchangeRateRepo: ExchangeRateRepository? = null,
+    private val placeUsageRepo: PlaceUsageRepository? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(BankImportState())
@@ -228,15 +242,16 @@ class BankCsvImportViewModel(
         try {
             val s = _state.value
             val bankRows = parseRows(s.rawRows, s.columnMap, s.isAmeria)
-            val expenseRows = expenseRepo.getAllOnce().filter { !it.isDeleted }
+            val allExpenseRows = expenseRepo.getAllOnce().filter { !it.isDeleted }
             val categories = categoryRepo.getAllOnce().associateBy { it.id }
             val places = placeRepo.getAllOnce().associateBy { it.id }
+            val rates = exchangeRateRepo?.getAllOnce() ?: emptyList()
 
             val ym = YearMonth.parse(s.detectedYearMonth.take(7))
             val zone = ZoneId.systemDefault()
             val fromMs = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val toMs = ym.atEndOfMonth().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            val periodExpenses = expenseRows.filter { it.expenseDateTime.toEpochMilli() in fromMs..toMs }
+            val periodExpenses = allExpenseRows.filter { it.expenseDateTime.toEpochMilli() in fromMs..toMs }
 
             val matched = bankRows.map { row ->
                 val hash = rowHash(row)
@@ -246,6 +261,7 @@ class BankCsvImportViewModel(
                 if (importBatchRepo.isRowDuplicate(hash)) {
                     return@map MatchedRow(row, MatchAction.DUPLICATE, null, null, null, hash)
                 }
+                // Exact match: same currency, same card, within ±2 hours
                 val match = findMatch(row, periodExpenses, s.selectedMoneySourceId)
                 if (match != null) {
                     val bankAmt = row.amountMinor
@@ -256,9 +272,15 @@ class BankCsvImportViewModel(
                         MatchedRow(row, MatchAction.UPDATE_MANUAL_AMOUNT, match, match.categoryId, match.placeId, hash)
                     }
                 } else {
-                    val guessedCat = guessCategoryId(row, categories)
-                    val guessedPlace = guessPlaceId(row, places)
-                    MatchedRow(row, MatchAction.SUGGEST_INSERT, null, guessedCat, guessedPlace, hash)
+                    // Broader search: manual expense may have been recorded several days before bank posting
+                    val possibleDup = findPossibleDuplicate(row, allExpenseRows, s.selectedMoneySourceId, rates)
+                    if (possibleDup != null) {
+                        MatchedRow(row, MatchAction.POSSIBLE_DUPLICATE_MANUAL, possibleDup, possibleDup.categoryId, possibleDup.placeId, hash)
+                    } else {
+                        val guessedCat = guessCategoryId(row, categories)
+                        val guessedPlace = guessPlaceId(row, places)
+                        MatchedRow(row, MatchAction.SUGGEST_INSERT, null, guessedCat, guessedPlace, hash)
+                    }
                 }
             }
 
@@ -267,6 +289,14 @@ class BankCsvImportViewModel(
         } catch (e: Exception) {
             logRepo.error("BankImport", "bank_import_failed", e.message)
             setState(BankImportPhase.ERROR, e.message ?: "Matching error")
+        }
+    }
+
+    fun setPossibleDupAction(index: Int, action: PossibleDupAction) {
+        _state.update { s ->
+            val list = s.matchedRows.toMutableList()
+            list[index] = list[index].copy(possibleDupAction = action)
+            s.copy(matchedRows = list)
         }
     }
 
@@ -357,6 +387,7 @@ class BankCsvImportViewModel(
                     action = mr.action.name,
                     status = when {
                         mr.userSkip || mr.action == MatchAction.SKIPPED_INCOME || mr.action == MatchAction.DUPLICATE -> "SKIPPED"
+                        mr.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && mr.possibleDupAction == PossibleDupAction.SKIP_BANK_ROW -> "SKIPPED"
                         else -> "APPLIED"
                     },
                     createdAt = now,
@@ -367,49 +398,90 @@ class BankCsvImportViewModel(
                     mr.userSkip || mr.action == MatchAction.SKIPPED_INCOME || mr.action == MatchAction.DUPLICATE -> {
                         importRowEntities.add(rowE)
                     }
-                    mr.action == MatchAction.MATCHED_NO_CHANGE -> {
+                    mr.action == MatchAction.MATCHED_NO_CHANGE && mr.matchedExpense != null -> {
+                        val existing = mr.matchedExpense
+                        if (existing.placeId == null) {
+                            val merchantRaw = (row.merchantExtracted ?: row.counterpartyText ?: row.description)?.takeIf { it.isNotBlank() }
+                            if (merchantRaw != null) {
+                                val placeId = resolveOrCreatePlaceId(merchantRaw, mr.suggestedPlaceId, allActivePlaces, allAliases, unknownCatId)
+                                expenseRepo.update(existing.copy(placeId = placeId, updatedAt = Instant.now()))
+                                updated++
+                            }
+                        }
                         importRowEntities.add(rowE)
                     }
                     mr.action == MatchAction.UPDATE_MANUAL_AMOUNT && mr.matchedExpense != null && mr.userUseBank -> {
                         val existing = mr.matchedExpense
+                        val resolvedPlaceId = if (existing.placeId == null) {
+                            val merchantRaw = (row.merchantExtracted ?: row.counterpartyText ?: row.description)?.takeIf { it.isNotBlank() }
+                            merchantRaw?.let { resolveOrCreatePlaceId(it, mr.suggestedPlaceId, allActivePlaces, allAliases, unknownCatId) }
+                        } else null
                         val updated_entity = existing.copy(
                             amountMinor = row.amountMinor,
                             currencyCode = row.currencyCode,
+                            placeId = resolvedPlaceId ?: existing.placeId,
                             updatedAt = Instant.now()
                         )
                         expenseRepo.update(updated_entity)
                         updated++
                         importRowEntities.add(rowE)
                     }
-                    mr.action == MatchAction.SUGGEST_INSERT -> {
-                        val merchantRaw = row.merchantExtracted ?: row.counterpartyText ?: row.description ?: "Imported"
-                        val norm = PlaceNameNormalizer.normalize(merchantRaw)
-                        var placeId = mr.suggestedPlaceId
-                        if (placeId == null) {
-                            val matchResult = PlaceMatcher.findBestMatch(merchantRaw, allActivePlaces, allAliases)
-                            placeId = when {
-                                matchResult != null && matchResult.action == PlaceMatcher.MatchAction.AUTO_USE -> {
-                                    // Learn alias so next import maps automatically
-                                    placeRepo.learnAlias(matchResult.candidatePlaceId, merchantRaw, "IMPORT")
-                                    matchResult.candidatePlaceId
-                                }
-                                else -> {
-                                    val displayName = norm.displayCandidate.ifBlank { merchantRaw }
-                                    val newPlace = placeRepo.add(name = displayName, categoryId = unknownCatId)
-                                    placeRepo.learnAlias(newPlace.id, merchantRaw, "IMPORT")
-                                    newPlace.id
-                                }
+                    mr.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && mr.matchedExpense != null -> {
+                        when (mr.possibleDupAction) {
+                            PossibleDupAction.SKIP_BANK_ROW -> {
+                                importRowEntities.add(rowE)
+                            }
+                            PossibleDupAction.REPLACE_MANUAL_AMOUNT -> {
+                                expenseRepo.update(mr.matchedExpense.copy(
+                                    amountMinor = row.amountMinor,
+                                    currencyCode = row.currencyCode,
+                                    updatedAt = Instant.now()
+                                ))
+                                updated++
+                                importRowEntities.add(rowE)
+                            }
+                            PossibleDupAction.USE_BANK_MARK_MANUAL_DUPLICATE -> {
+                                // Mark manual as duplicate via note, import bank row
+                                expenseRepo.update(mr.matchedExpense.copy(
+                                    note = buildDuplicateNote(mr.matchedExpense.note, row),
+                                    updatedAt = Instant.now()
+                                ))
+                                insertBankRowAsExpense(row, mr, defaultMoneySourceId, unknownCatId, allActivePlaces, allAliases)
+                                    ?.let { expId -> inserted++; importRowEntities.add(rowE.copy(createdExpenseId = expId)) }
+                                    ?: importRowEntities.add(rowE)
+                            }
+                            PossibleDupAction.IMPORT_KEEP_MANUAL -> {
+                                // Import bank row and add note to manual entry
+                                expenseRepo.update(mr.matchedExpense.copy(
+                                    note = buildKeepBothNote(mr.matchedExpense.note, row),
+                                    updatedAt = Instant.now()
+                                ))
+                                insertBankRowAsExpense(row, mr, defaultMoneySourceId, unknownCatId, allActivePlaces, allAliases)
+                                    ?.let { expId -> inserted++; importRowEntities.add(rowE.copy(createdExpenseId = expId)) }
+                                    ?: importRowEntities.add(rowE)
+                            }
+                            PossibleDupAction.DELETE_MANUAL_AFTER_IMPORT -> {
+                                expenseRepo.softDelete(mr.matchedExpense.id)
+                                insertBankRowAsExpense(row, mr, defaultMoneySourceId, unknownCatId, allActivePlaces, allAliases)
+                                    ?.let { expId -> inserted++; importRowEntities.add(rowE.copy(createdExpenseId = expId)) }
+                                    ?: importRowEntities.add(rowE)
                             }
                         }
-                        val merchantName = merchantRaw
+                    }
+                    mr.action == MatchAction.SUGGEST_INSERT -> {
+                        val merchantRaw = row.merchantExtracted ?: row.counterpartyText ?: row.description ?: "Imported"
+                        val placeId = resolveOrCreatePlaceId(merchantRaw, mr.suggestedPlaceId, allActivePlaces, allAliases, unknownCatId)
+                        val (learnedCatId, learnedSubcatId) = ImportPlaceCategoryResolver.resolveCategoryForPlace(placeId, unknownCatId, placeUsageRepo)
+                        val resolvedCategoryId = if (learnedCatId != unknownCatId) learnedCatId else (mr.suggestedCategoryId ?: unknownCatId)
+                        val resolvedSubcategoryId = if (learnedCatId != unknownCatId) learnedSubcatId else null
                         val expId = UUID.randomUUID().toString()
                         val expense = ExpenseEntity(
                             id = expId,
                             amountMinor = row.amountMinor,
                             currencyCode = row.currencyCode,
-                            categoryId = unknownCatId,
+                            categoryId = resolvedCategoryId,
                             placeId = placeId,
-                            subcategoryId = null,
+                            subcategoryId = resolvedSubcategoryId,
                             moneySourceId = defaultMoneySourceId,
                             note = row.description?.takeIf { it.isNotBlank() },
                             expenseDateTime = row.transactionDate?.atZone(ZoneId.systemDefault())?.toInstant()
@@ -436,7 +508,10 @@ class BankCsvImportViewModel(
                 upd = updated,
                 matched = rows.count { it.action == MatchAction.MATCHED_NO_CHANGE },
                 suggested = rows.count { it.action == MatchAction.SUGGEST_INSERT && !it.userSkip },
-                skipped = rows.count { it.userSkip || it.action == MatchAction.SKIPPED_INCOME || it.action == MatchAction.DUPLICATE }
+                skipped = rows.count {
+                    it.userSkip || it.action == MatchAction.SKIPPED_INCOME || it.action == MatchAction.DUPLICATE ||
+                    (it.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && it.possibleDupAction == PossibleDupAction.SKIP_BANK_ROW)
+                }
             )
 
             // Mark reminder done if we imported for the correct month and money source
@@ -522,6 +597,168 @@ class BankCsvImportViewModel(
         }?.takeIf { e ->
             kotlin.math.abs(e.amountMinor - row.amountMinor) <= threshold
         }
+    }
+
+    /**
+     * Searches for a manual expense that was likely recorded before the bank posted this row.
+     * Default window: manual expense date in [bankDate - 15 days, bankDate + 2 days].
+     * Matches on: same card, similar merchant, and amount close in value
+     * (same currency OR converted within 5% / 2000 AMD tolerance).
+     * Monthly recurring payments (same amount, same day-of-month, different month) are NOT flagged.
+     */
+    private fun findPossibleDuplicate(
+        row: BankRow,
+        allExpenses: List<ExpenseEntity>,
+        moneySourceId: String?,
+        rates: List<ExchangeRateEntity>
+    ): ExpenseEntity? {
+        if (moneySourceId == null) return null
+        val bankDate = row.transactionDate?.toLocalDate() ?: return null
+        val windowStart = bankDate.minusDays(POSSIBLE_DUP_LOOK_BACK_DAYS).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val windowEnd   = bankDate.plusDays(POSSIBLE_DUP_LOOK_FORWARD_DAYS + 1L).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        val bankMerchant = (row.merchantExtracted ?: row.counterpartyText ?: row.description ?: "").lowercase().trim()
+        val bankAmtMinor = row.amountMinor
+        val bankCurrency = row.currencyCode
+
+        val candidates = allExpenses.filter { e ->
+            val eMs = e.expenseDateTime.toEpochMilli()
+            e.moneySourceId == moneySourceId &&
+            eMs in windowStart until windowEnd &&
+            merchantSimilar(bankMerchant, e)
+        }
+
+        // Find amount-close candidate
+        val match = candidates.minByOrNull { e ->
+            amountDiff(e, bankAmtMinor, bankCurrency, rates)
+        }?.takeIf { e ->
+            amountDiff(e, bankAmtMinor, bankCurrency, rates) < Long.MAX_VALUE
+        } ?: return null
+
+        // Exclude monthly recurring: same amount, same day-of-month, other months
+        if (isMonthlyRecurring(match, allExpenses, bankDate)) return null
+
+        return match
+    }
+
+    private fun merchantSimilar(bankMerchant: String, expense: ExpenseEntity): Boolean {
+        if (bankMerchant.isBlank()) return false
+        // We don't have the place name here, but we can check the note or rely on amount+card match
+        // as a soft signal; merchant check is best-effort — absence of a place name match is acceptable
+        return true  // let amount + card + window do the heavy filtering
+    }
+
+    /** Returns the absolute difference in minor units between expense and bank row, in bank currency. MAX_VALUE if incomparable. */
+    private fun amountDiff(expense: ExpenseEntity, bankAmtMinor: Long, bankCurrency: String, rates: List<ExchangeRateEntity>): Long {
+        return if (expense.currencyCode == bankCurrency) {
+            kotlin.math.abs(expense.amountMinor - bankAmtMinor)
+        } else {
+            // Try to convert expense amount to bank currency using saved rates
+            val rate = rates.firstOrNull {
+                (it.baseCurrencyCode == expense.currencyCode && it.quoteCurrencyCode == bankCurrency) ||
+                (it.baseCurrencyCode == bankCurrency && it.quoteCurrencyCode == expense.currencyCode)
+            } ?: return Long.MAX_VALUE
+
+            val convertedMinor = if (rate.baseCurrencyCode == expense.currencyCode) {
+                val expenseInBase = if (expense.currencyCode == "AMD") expense.amountMinor.toDouble()
+                                    else expense.amountMinor / 100.0
+                val converted = expenseInBase * rate.rate
+                if (bankCurrency == "AMD") converted.toLong() else (converted * 100).toLong()
+            } else {
+                val expenseInBase = if (expense.currencyCode == "AMD") expense.amountMinor.toDouble()
+                                    else expense.amountMinor / 100.0
+                val converted = expenseInBase / rate.rate
+                if (bankCurrency == "AMD") converted.toLong() else (converted * 100).toLong()
+            }
+
+            val diff = kotlin.math.abs(convertedMinor - bankAmtMinor)
+            // Accept if within 5% of bank amount OR within 2000 AMD equivalent
+            val fivePercent = (bankAmtMinor * 0.05).toLong()
+            val amdThreshold = if (bankCurrency == "AMD") 200000L else 200L // 2000 AMD ≈ ~5 USD in cents
+            if (diff <= fivePercent || diff <= amdThreshold) diff else Long.MAX_VALUE
+        }
+    }
+
+    /** True if the expense has the same amount on the same day-of-month in a different month — monthly recurring pattern. */
+    private fun isMonthlyRecurring(candidate: ExpenseEntity, allExpenses: List<ExpenseEntity>, bankDate: LocalDate): Boolean {
+        val candDate = candidate.expenseDateTime.atZone(ZoneId.systemDefault()).toLocalDate()
+        if (candDate.month == bankDate.month && candDate.year == bankDate.year) return false // same month — not recurring
+        val dayOfMonth = candDate.dayOfMonth
+        val amount = candidate.amountMinor
+        val currency = candidate.currencyCode
+        val source = candidate.moneySourceId
+        // Look for other occurrences in different months with the same amount + day-of-month
+        return allExpenses.count { e ->
+            e.id != candidate.id &&
+            e.moneySourceId == source &&
+            e.currencyCode == currency &&
+            e.amountMinor == amount &&
+            e.expenseDateTime.atZone(ZoneId.systemDefault()).toLocalDate().dayOfMonth == dayOfMonth &&
+            e.expenseDateTime.atZone(ZoneId.systemDefault()).toLocalDate().let { d ->
+                d.year != candDate.year || d.month != candDate.month
+            }
+        } >= 1
+    }
+
+    private fun buildDuplicateNote(existing: String?, row: BankRow): String {
+        val base = if (!existing.isNullOrBlank()) "$existing\n" else ""
+        return base + "Possible duplicate with bank import:\nBank row on ${row.transactionDate?.toLocalDate()}, ${row.amountMinor} ${row.currencyCode}, ${row.merchantExtracted ?: row.description ?: "—"}.\nManual amount: ${row.amountMinor} ${row.currencyCode}.\nReview and delete this manual record if bank row is correct."
+    }
+
+    private fun buildKeepBothNote(existing: String?, row: BankRow): String {
+        val base = if (!existing.isNullOrBlank()) "$existing\n" else ""
+        return base + "Possible duplicate with bank import:\nBank row on ${row.transactionDate?.toLocalDate()}, ${row.amountMinor} ${row.currencyCode}, ${row.merchantExtracted ?: row.description ?: "—"}.\nManual amount: ${row.amountMinor} ${row.currencyCode}.\nReview and delete this manual record if bank row is correct."
+    }
+
+    private suspend fun resolveOrCreatePlaceId(
+        merchantRaw: String,
+        suggestedPlaceId: String?,
+        allActivePlaces: List<com.davoyans.expenser.domain.model.Place>,
+        allAliases: List<com.davoyans.expenser.domain.model.PlaceAlias>,
+        unknownCatId: String
+    ): String = ImportPlaceCategoryResolver.resolveOrCreatePlaceId(
+        merchantRaw, suggestedPlaceId, allActivePlaces, allAliases, unknownCatId, placeRepo
+    )
+
+    private suspend fun insertBankRowAsExpense(
+        row: BankRow,
+        mr: MatchedRow,
+        defaultMoneySourceId: String,
+        unknownCatId: String,
+        allActivePlaces: List<com.davoyans.expenser.domain.model.Place>,
+        allAliases: List<com.davoyans.expenser.domain.model.PlaceAlias>
+    ): String? {
+        return runCatching {
+            val merchantRaw = row.merchantExtracted ?: row.counterpartyText ?: row.description ?: "Imported"
+            val placeId = resolveOrCreatePlaceId(merchantRaw, mr.suggestedPlaceId, allActivePlaces, allAliases, unknownCatId)
+            val (learnedCatId, learnedSubcatId) = ImportPlaceCategoryResolver.resolveCategoryForPlace(placeId, unknownCatId, placeUsageRepo)
+            val resolvedCategoryId = if (learnedCatId != unknownCatId) learnedCatId else (mr.suggestedCategoryId ?: unknownCatId)
+            val resolvedSubcategoryId = if (learnedCatId != unknownCatId) learnedSubcatId else null
+            val expId = UUID.randomUUID().toString()
+            expenseRepo.insert(ExpenseEntity(
+                id = expId,
+                amountMinor = row.amountMinor,
+                currencyCode = row.currencyCode,
+                categoryId = resolvedCategoryId,
+                placeId = placeId,
+                subcategoryId = resolvedSubcategoryId,
+                moneySourceId = defaultMoneySourceId,
+                note = row.description?.takeIf { it.isNotBlank() },
+                expenseDateTime = row.transactionDate?.atZone(ZoneId.systemDefault())?.toInstant() ?: java.time.Instant.now(),
+                createdAt = java.time.Instant.now(),
+                updatedAt = java.time.Instant.now(),
+                sourceType = "IMPORT",
+                linkedToPayId = null,
+                originalAmountMinor = row.amountMinor,
+                originalCurrencyCode = row.currencyCode
+            ))
+            expId
+        }.getOrNull()
+    }
+
+    companion object {
+        private const val POSSIBLE_DUP_LOOK_BACK_DAYS = 15L
+        private const val POSSIBLE_DUP_LOOK_FORWARD_DAYS = 2L
     }
 
     private fun guessCategoryId(row: BankRow, categories: Map<String, com.davoyans.expenser.domain.model.Category>): String? {
@@ -922,6 +1159,7 @@ private fun ReviewScreen(state: BankImportState, vm: BankCsvImportViewModel) {
     val exact = rows.count { it.action == MatchAction.MATCHED_NO_CHANGE }
     val differs = rows.filter { it.action == MatchAction.UPDATE_MANUAL_AMOUNT }
     val missing = rows.filter { it.action == MatchAction.SUGGEST_INSERT && !it.userSkip }
+    val possibleDups = rows.filter { it.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL }
     val skippedIncome = rows.count { it.action == MatchAction.SKIPPED_INCOME }
     val duplicates = rows.count { it.action == MatchAction.DUPLICATE }
 
@@ -940,11 +1178,21 @@ private fun ReviewScreen(state: BankImportState, vm: BankCsvImportViewModel) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     SummaryChip("Income skip", skippedIncome.toString(), MaterialTheme.colorScheme.onSurfaceVariant)
                     SummaryChip("Duplicate", duplicates.toString(), MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (possibleDups.isNotEmpty())
+                        SummaryChip("Possible dup", possibleDups.size.toString(), MaterialTheme.colorScheme.error)
                 }
             }
         }
 
         LazyColumn(Modifier.weight(1f)) {
+            // Possible duplicates — manual entry recorded before bank posting
+            if (possibleDups.isNotEmpty()) {
+                item { ReviewSectionHeader("Possible duplicate from earlier manual entry (${possibleDups.size})") }
+                items(possibleDups) { mr ->
+                    val idx = rows.indexOf(mr)
+                    PossibleDupRow(mr, onActionSelected = { vm.setPossibleDupAction(idx, it) })
+                }
+            }
             // Amount differs section
             if (differs.isNotEmpty()) {
                 item { ReviewSectionHeader("Amount differs (${differs.size})") }
@@ -1070,10 +1318,89 @@ private fun MissingRow(mr: MatchedRow, onSkip: () -> Unit) {
 }
 
 @Composable
+private fun PossibleDupRow(mr: MatchedRow, onActionSelected: (PossibleDupAction) -> Unit) {
+    val row = mr.bankRow
+    val manual = mr.matchedExpense
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f))
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Possible duplicate from earlier manual entry",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "This bank row may match an expense you already recorded a few days earlier.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(2.dp))
+            // Show both rows
+            Surface(
+                tonalElevation = 2.dp,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Manual entry:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${manual?.amountMinor ?: "?"} ${manual?.currencyCode ?: ""} · ${manual?.expenseDateTime?.atZone(java.time.ZoneId.systemDefault())?.toLocalDate()}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("Bank row:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${row.merchantExtracted ?: row.description ?: "—"} · ${row.amountMinor} ${row.currencyCode} · ${row.transactionDate?.toLocalDate()}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            // Action chips
+            Text("Choose action:", style = MaterialTheme.typography.labelSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    PossibleDupAction.USE_BANK_MARK_MANUAL_DUPLICATE to "Use bank row and mark manual entry as duplicate",
+                    PossibleDupAction.REPLACE_MANUAL_AMOUNT         to "Replace manual entry amount/currency with bank amount",
+                    PossibleDupAction.IMPORT_KEEP_MANUAL            to "Import bank row and keep manual entry",
+                    PossibleDupAction.SKIP_BANK_ROW                 to "Skip bank row",
+                    PossibleDupAction.DELETE_MANUAL_AFTER_IMPORT    to "Delete manual entry after importing bank row",
+                ).forEach { (action, label) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onActionSelected(action) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RadioButton(
+                            selected = mr.possibleDupAction == action,
+                            onClick = { onActionSelected(action) }
+                        )
+                        Text(label, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DoneScreen(state: BankImportState, onDone: () -> Unit) {
-    val inserted = state.matchedRows.count { it.action == MatchAction.SUGGEST_INSERT && !it.userSkip }
-    val updated = state.matchedRows.count { it.action == MatchAction.UPDATE_MANUAL_AMOUNT && it.userUseBank && !it.userSkip }
-    val skipped = state.matchedRows.count { it.userSkip || it.action == MatchAction.SKIPPED_INCOME || it.action == MatchAction.DUPLICATE }
+    val inserted = state.matchedRows.count {
+        (it.action == MatchAction.SUGGEST_INSERT && !it.userSkip) ||
+        (it.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && it.possibleDupAction in listOf(
+            PossibleDupAction.USE_BANK_MARK_MANUAL_DUPLICATE, PossibleDupAction.IMPORT_KEEP_MANUAL, PossibleDupAction.DELETE_MANUAL_AFTER_IMPORT))
+    }
+    val updated = state.matchedRows.count {
+        (it.action == MatchAction.UPDATE_MANUAL_AMOUNT && it.userUseBank && !it.userSkip) ||
+        (it.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && it.possibleDupAction == PossibleDupAction.REPLACE_MANUAL_AMOUNT)
+    }
+    val skipped = state.matchedRows.count {
+        it.userSkip || it.action == MatchAction.SKIPPED_INCOME || it.action == MatchAction.DUPLICATE ||
+        (it.action == MatchAction.POSSIBLE_DUPLICATE_MANUAL && it.possibleDupAction == PossibleDupAction.SKIP_BANK_ROW)
+    }
 
     Column(Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(32.dp))

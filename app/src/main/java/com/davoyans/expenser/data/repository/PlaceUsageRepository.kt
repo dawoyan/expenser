@@ -15,6 +15,10 @@ class PlaceUsageRepository(private val dao: PlaceUsageDao) {
     suspend fun getGlobal(limit: Int = 5): List<Pair<String, Int>> =
         dao.getGlobal(limit).map { it.placeId to it.useCount }
 
+    /** Most-used category/subcategory previously chosen for this place, if any. */
+    suspend fun getBest(placeId: String): Pair<String, String?>? =
+        dao.getTopForPlace(placeId)?.let { it.categoryId to it.subcategoryId }
+
     suspend fun recordUsage(placeId: String, categoryId: String, subcategoryId: String?) {
         val now = System.currentTimeMillis()
         val existing = if (subcategoryId != null)

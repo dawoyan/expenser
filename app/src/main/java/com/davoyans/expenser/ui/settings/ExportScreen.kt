@@ -388,6 +388,7 @@ fun ExportScreen(
     onBack: () -> Unit,
     onImportMoneyManager: () -> Unit,
     onImportBankStatement: () -> Unit,
+    onImportFromPhoto: () -> Unit,
     onImportHistory: () -> Unit
 ) {
     val state by vm.state.collectAsState()
@@ -448,6 +449,9 @@ fun ExportScreen(
             }
             item {
                 ActionCard("Import bank statement CSV", "Ameria/MyAmeria and other bank CSV reconciliation flow", Icons.Default.AccountBalance, onImportBankStatement)
+            }
+            item {
+                ActionCard("Import from photo", "Read a transaction list screenshot and match it against your expenses", Icons.Default.Image, onImportFromPhoto)
             }
 
             item { SectionTitle("CSV Export") }

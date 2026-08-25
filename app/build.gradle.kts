@@ -24,8 +24,8 @@ android {
         applicationId = "com.davoyans.expenser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "2.4.6"
+        versionCode = 31
+        versionName = "2.4.8"
 
         buildConfigField(
             "String", "BUILD_TIME",
@@ -143,6 +143,9 @@ dependencies {
 
     // DocumentFile (for SAF-based file creation)
     implementation("androidx.documentfile:documentfile:1.0.1")
+
+    // On-device text recognition for photo import
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
 }

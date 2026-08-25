@@ -16,8 +16,11 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import com.davoyans.expenser.ShortcutLaunchRequest
+import com.davoyans.expenser.PhotoImportLaunchRequest
 import com.davoyans.expenser.ExpenserApplication
 import com.davoyans.expenser.shortcuts.LauncherShortcutUpdater
+import com.davoyans.expenser.ui.photoimport.PhotoImportScreen
+import com.davoyans.expenser.ui.photoimport.PhotoImportViewModel
 import com.davoyans.expenser.ui.addexpense.AddExpenseScreen
 import com.davoyans.expenser.ui.addexpense.AddExpenseViewModel
 import com.davoyans.expenser.ui.expenses.ExpensesScreen
@@ -66,16 +69,27 @@ private fun buildShortcutRoute(request: ShortcutLaunchRequest): String {
     return request.categoryId?.let { "$base&categoryId=$it" } ?: base
 }
 
+private const val ROUTE_PHOTO_IMPORT = "photo_import"
+private const val ROUTE_PHOTO_IMPORT_PATTERN = "photo_import?uri={uri}"
+
+private fun buildPhotoImportRoute(request: PhotoImportLaunchRequest): String {
+    val encoded = java.net.URLEncoder.encode(request.imageUri.toString(), "UTF-8")
+    return "$ROUTE_PHOTO_IMPORT?uri=$encoded"
+}
+
 @Composable
 fun ExpenserNavHost(
     shortcutRequest: ShortcutLaunchRequest?,
-    onShortcutConsumed: () -> Unit
+    onShortcutConsumed: () -> Unit,
+    photoImportRequest: PhotoImportLaunchRequest? = null,
+    onPhotoImportConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val app = context.applicationContext as ExpenserApplication
     val c = app.container
     val initialShortcutRequest = remember { shortcutRequest }
+    val initialPhotoImportRequest = remember { photoImportRequest }
 
     LaunchedEffect(shortcutRequest?.requestId) {
         val request = shortcutRequest ?: return@LaunchedEffect
@@ -87,6 +101,18 @@ fun ExpenserNavHost(
             launchSingleTop = true
         }
         onShortcutConsumed()
+    }
+
+    LaunchedEffect(photoImportRequest?.requestId) {
+        val request = photoImportRequest ?: return@LaunchedEffect
+        if (request.requestId == initialPhotoImportRequest?.requestId) {
+            onPhotoImportConsumed()
+            return@LaunchedEffect
+        }
+        navController.navigate(buildPhotoImportRoute(request)) {
+            launchSingleTop = true
+        }
+        onPhotoImportConsumed()
     }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -122,7 +148,9 @@ fun ExpenserNavHost(
     ) { padding ->
         NavHost(
             navController,
-            startDestination = initialShortcutRequest?.let(::buildShortcutRoute) ?: ROUTE_EXPENSES,
+            startDestination = initialShortcutRequest?.let(::buildShortcutRoute)
+                ?: initialPhotoImportRequest?.let(::buildPhotoImportRoute)
+                ?: ROUTE_EXPENSES,
             modifier = Modifier.padding(bottom = padding.calculateBottomPadding())
         ) {
             composable(ROUTE_EXPENSES) {
@@ -315,6 +343,7 @@ fun ExpenserNavHost(
                     onBack = { navController.popBackStack() },
                     onImportMoneyManager = { navController.navigate("settings/import_csv") },
                     onImportBankStatement = { navController.navigate("settings/bank_csv_import") },
+                    onImportFromPhoto = { navController.navigate(ROUTE_PHOTO_IMPORT) },
                     onImportHistory = { navController.navigate("settings/import_history") }
                 )
             }
@@ -372,11 +401,30 @@ fun ExpenserNavHost(
                             c.expenseRepo, c.categoryRepo, c.placeRepo,
                             c.moneySourceRepo, c.subcategoryRepo,
                             c.importBatchRepo, c.bankImportReminderRepo, c.logRepo,
-                            c.placeAliasRepo
+                            c.placeAliasRepo, c.exchangeRateRepo, c.placeUsageRepo
                         )
                     }
                 })
                 BankCsvImportScreen(vm, onBack = { navController.popBackStack() })
+            }
+
+            composable(
+                ROUTE_PHOTO_IMPORT_PATTERN,
+                arguments = listOf(navArgument("uri") { type = NavType.StringType; nullable = true; defaultValue = null })
+            ) { backStack ->
+                val encodedUri = backStack.arguments?.getString("uri")
+                val uri = encodedUri?.let { android.net.Uri.parse(java.net.URLDecoder.decode(it, "UTF-8")) }
+                val vm: PhotoImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = viewModelFactory {
+                    initializer {
+                        PhotoImportViewModel(
+                            c.expenseRepo, c.categoryRepo, c.placeRepo,
+                            c.subcategoryRepo, c.moneySourceRepo,
+                            c.placeAliasRepo, c.placeUsageRepo,
+                            c.importBatchRepo, c.logRepo
+                        )
+                    }
+                })
+                PhotoImportScreen(vm, initialUri = uri, onBack = { navController.popBackStack() })
             }
 
             composable("settings/import_history") {

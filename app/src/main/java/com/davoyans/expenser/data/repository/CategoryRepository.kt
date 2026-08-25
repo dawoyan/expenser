@@ -46,7 +46,7 @@ class CategoryRepository(private val dao: CategoryDao) {
     suspend fun ensureUnknownCategory(): String {
         if (dao.getById(AppConstants.UNKNOWN_CATEGORY_ID) == null) {
             val now = Instant.now()
-            dao.insert(CategoryEntity(AppConstants.UNKNOWN_CATEGORY_ID, "UNKNOWN", 999, true, now, now, null, "❓"))
+            dao.insert(CategoryEntity(AppConstants.UNKNOWN_CATEGORY_ID, "UNKNOWN", 999, true, now, now, "#F44336", "❓"))
         }
         return AppConstants.UNKNOWN_CATEGORY_ID
     }

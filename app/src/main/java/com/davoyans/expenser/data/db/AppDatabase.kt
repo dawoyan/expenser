@@ -57,7 +57,7 @@ import java.util.zip.ZipOutputStream
         PlaceMergeHistoryEntity::class,
         PlaceUsageEntity::class
     ],
-    version = 21,
+    version = 22,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -600,7 +600,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private const val TARGET_VERSION = 21
+        private val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE categories SET color = '#F44336' WHERE id = 'cat_unknown_system' AND color IS NULL")
+            }
+        }
+
+        private const val TARGET_VERSION = 22
 
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
@@ -608,7 +614,7 @@ abstract class AppDatabase : RoomDatabase() {
                     backupBeforeMigration(context)
                     Room.databaseBuilder(context, AppDatabase::class.java, "expenser.db")
                         .fallbackToDestructiveMigration(true)
-                        .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
+                        .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
                         .addCallback(SeedCallback)
                         .build().also { INSTANCE = it }
                 }
