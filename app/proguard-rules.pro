@@ -20,3 +20,11 @@
 # Compose
 -keep class androidx.compose.** { *; }
 -dontwarn androidx.compose.**
+
+# Google Play Services / ML Kit (text recognition uses reflection-based dynamic
+# module loading internally; neither AAR ships consumer rules, so without this
+# R8 strips/renames things those internals need, causing NPEs at runtime).
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**

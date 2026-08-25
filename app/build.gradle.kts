@@ -24,8 +24,8 @@ android {
         applicationId = "com.davoyans.expenser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "2.4.8"
+        versionCode = 32
+        versionName = "2.4.9"
 
         buildConfigField(
             "String", "BUILD_TIME",

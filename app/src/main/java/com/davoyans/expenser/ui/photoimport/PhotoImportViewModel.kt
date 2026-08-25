@@ -365,7 +365,11 @@ class PhotoImportViewModel(
     private fun decodeBitmap(context: Context, uri: Uri): Bitmap? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ -> decoder.isMutableRequired = false }
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                // ML Kit can't read pixels from a HARDWARE bitmap, which ImageDecoder defaults to on API 28+.
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+            }
         } else {
             @Suppress("DEPRECATION")
             MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
